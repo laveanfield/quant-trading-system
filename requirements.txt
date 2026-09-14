@@ -1,0 +1,18 @@
+# Phase 1
+yfinance
+pandas
+numpy
+scipy
+statsmodels
+pyarrow
+matplotlib
+jupyter
+ipykernel
+pytest
+
+# Phase 2+
+# scikit-learn
+# xgboost
+# lightgbm
+# cvxpy            # portfolio optimization
+# PyPortfolioOpt
