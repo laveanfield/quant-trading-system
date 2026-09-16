@@ -7,7 +7,7 @@ Each `data/raw/<TICKER>.parquet` file is the output of `scripts/data_ingestion.p
 | Open | float | Opening price, adjusted for splits/dividends (`auto_adjust=True`) |
 | High | float | Highest price of the day, adjusted |
 | Low | float | Lowest price of the day, adjusted |
-| Close | float | Closing price, adjusted — use this column to calculate returns |
+| Close | float | Closing price, adjusted (use this column to calculate returns) |
 | Volume | int | Trading volume |
 | ticker | str | Stock ticker symbol (added for easy `pd.concat` across multiple files) |
 
