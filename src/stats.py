@@ -196,3 +196,77 @@ def adf_regression_stat(
         "ic_best": float(result[5]) if len(result) > 5 else None
     }
 
+
+def arch_lm_test(x: np.ndarray, lags: int = 10) -> dict:
+    """
+    Engle's ARCH Lagrange-Multiplier test for conditional heteroskedasticity.
+
+    Regresses the squared series on its own lags. A small p-value means today's
+    squared deviation is predictable from recent ones, i.e. volatility clustering
+    is present as a statistical fact rather than a shape seen on an ACF plot.
+
+    Args:
+        x (np.ndarray): A demeaned return series (residuals).
+        lags (int): Number of lags of the squared series to include. Defaults to 10.
+
+    Returns:
+        dict: LM statistic and p-value, plus the equivalent F statistic and p-value.
+    """
+    from statsmodels.stats.diagnostic import het_arch
+
+    lm, lm_p, f_stat, f_p = het_arch(np.asarray(x, dtype=float), nlags=lags)
+
+    return {
+        "lm_statistic": float(lm),
+        "lm_pvalue": float(lm_p),
+        "f_statistic": float(f_stat),
+        "f_pvalue": float(f_p),
+        "lags": lags,
+    }
+
+
+def ljung_box_test(x: np.ndarray, lags: int = 10) -> dict:
+    """
+    Ljung-Box portmanteau test for autocorrelation up to `lags`.
+
+    Run it on the return to check weak-form efficiency (expect a large p-value)
+    and on the squared return to check volatility clustering (expect a tiny one).
+
+    Args:
+        x (np.ndarray): The input series.
+        lags (int): Maximum lag tested jointly. Defaults to 10.
+
+    Returns:
+        dict: Q statistic, p-value and the lag used.
+    """
+    from statsmodels.stats.diagnostic import acorr_ljungbox
+
+    result = acorr_ljungbox(np.asarray(x, dtype=float), lags=[lags], return_df=True)
+
+    return {
+        "statistic": float(result["lb_stat"].iloc[0]),
+        "p_value": float(result["lb_pvalue"].iloc[0]),
+        "lags": lags,
+    }
+
+
+def jarque_bera_test(x: np.ndarray) -> dict:
+    """
+    Jarque-Bera normality test based on skewness and excess kurtosis.
+
+    Args:
+        x (np.ndarray): The input series.
+
+    Returns:
+        dict: JB statistic, p-value, skewness and kurtosis.
+    """
+    from statsmodels.stats.stattools import jarque_bera as _jb
+
+    stat, p_value, skew, kurtosis = _jb(np.asarray(x, dtype=float))
+
+    return {
+        "statistic": float(stat),
+        "p_value": float(p_value),
+        "skew": float(skew),
+        "kurtosis": float(kurtosis),
+    }

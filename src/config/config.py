@@ -12,51 +12,27 @@ FIGURES_DIR = REPORTS_DIR / "figures"
 # Universe & date range
 # ///////////////////////////////////////////
 
-UNIVERSE = [
+SECTORS = {
+    "Technology": [
+        "AAPL", "MSFT", "NVDA", "AVGO", "ORCL", "ADBE", "CRM", "CSCO", "INTC", "AMD"],
+    "Communication Services": ["GOOGL", "META", "NFLX", "DIS", "CMCSA"],
+    "Financials": ["JPM", "BAC", "WFC", "C", "GS", "MS", "BLK", "AXP"],
+    "Healthcare": ["JNJ", "UNH", "PFE", "MRK", "ABBV", "LLY", "TMO", "ABT"],
+    "Consumer Defensive": ["WMT", "COST", "PG", "KO", "PEP", "MCD"],
+    "Consumer Cyclical": ["AMZN", "HD", "LOW", "NKE", "TGT", "SBUX"],
+    "Industrials": ["CAT", "GE", "HON", "UPS", "BA", "RTX", "MMM"],
+    "Energy": ["XOM", "CVX", "COP", "SLB", "EOG"],
+    "Utilities": ["NEE", "DUK", "SO", "AEP"],
+    "Materials": ["LIN", "SHW", "APD", "NEM"],
+    "Real Estate": ["AMT", "PLD", "O"],
+    "Automotive": ["F", "GM", "TSLA"]
+}
 
-    # Technology
-    "AAPL", "MSFT", "NVDA", "AVGO", "ORCL",
-    "ADBE", "CRM", "CSCO", "INTC", "AMD",
+UNIVERSE = [ticker for tickers in SECTORS.values() for ticker in tickers]
 
-    # Communication Services
-    "GOOGL", "META", "NFLX", "DIS", "CMCSA",
+SECTOR_MAP = {ticker: sector for sector, tickers in SECTORS.items() for ticker in tickers}
 
-    # Financials
-    "JPM", "BAC", "WFC", "C", "GS",
-    "MS", "BLK", "AXP",
 
-    # Healthcare
-    "JNJ", "UNH", "PFE", "MRK", "ABBV",
-    "LLY", "TMO", "ABT",
-
-    # Consumer Defensive
-    "WMT", "COST", "PG", "KO", "PEP",
-    "MCD",
-
-    # Consumer Cyclical
-    "AMZN", "HD", "LOW", "NKE", "TGT",
-    "SBUX",
-
-    # Industrials
-    "CAT", "GE", "HON", "UPS", "BA",
-    "RTX", "MMM",
-
-    # Energy
-    "XOM", "CVX", "COP", "SLB", "EOG",
-
-    # Utilities
-    "NEE", "DUK", "SO", "AEP",
-
-    # Materials
-    "LIN", "SHW", "APD", "NEM",
-
-    # Real Estate
-    "AMT", "PLD", "O",
-
-    # Automotive
-    "F", "GM", "TSLA",
-
-]
 START_DATE = "2015-09-01"
 END_DATE = "2026-09-01"
 

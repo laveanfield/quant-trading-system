@@ -15,7 +15,7 @@ import pandas as pd
 import yfinance as yf
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "src"))
-from config import RAW_DIR, UNIVERSE, START_DATE, END_DATE
+from src.config.config import RAW_DIR, UNIVERSE, START_DATE, END_DATE
 
 logging.basicConfig(level=logging.INFO, format="%(asctime)s | %(levelname)s | %(message)s")
 log = logging.getLogger(__name__)
