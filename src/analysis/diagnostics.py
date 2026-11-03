@@ -12,8 +12,8 @@ import pandas as pd
 from scipy.cluster.hierarchy import fcluster, linkage
 from scipy.spatial.distance import squareform
 
-from src.stats import arch_lm_test, jarque_bera_test, ljung_box_test, max_drawdown
-from src.stats import adf_regression_stat
+from src.analysis.stats import arch_lm_test, jarque_bera_test, ljung_box_test, max_drawdown
+from src.analysis.stats import adf_regression_stat
 
 
 # ///////////////////////////////////////////
