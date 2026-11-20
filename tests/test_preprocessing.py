@@ -2,6 +2,7 @@
 tests/test_preprocessing.py
 Chay: pytest tests/  (tu project root)
 """
+
 import sys
 from pathlib import Path
 
@@ -9,7 +10,8 @@ sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "src"))
 
 import numpy as np
 import pandas as pd
-from preprocessing import RollingScaler, naive_full_sample_scale, time_based_split
+
+from src.data.preprocessing import RollingScaler, naive_full_sample_scale, time_based_split
 
 
 def _sample_series(n=1000, seed=0):

@@ -13,8 +13,7 @@ FIGURES_DIR = REPORTS_DIR / "figures"
 # ///////////////////////////////////////////
 
 SECTORS = {
-    "Technology": [
-        "AAPL", "MSFT", "NVDA", "AVGO", "ORCL", "ADBE", "CRM", "CSCO", "INTC", "AMD"],
+    "Technology": ["AAPL", "MSFT", "NVDA", "AVGO", "ORCL", "ADBE", "CRM", "CSCO", "INTC", "AMD"],
     "Communication Services": ["GOOGL", "META", "NFLX", "DIS", "CMCSA"],
     "Financials": ["JPM", "BAC", "WFC", "C", "GS", "MS", "BLK", "AXP"],
     "Healthcare": ["JNJ", "UNH", "PFE", "MRK", "ABBV", "LLY", "TMO", "ABT"],
@@ -25,7 +24,7 @@ SECTORS = {
     "Utilities": ["NEE", "DUK", "SO", "AEP"],
     "Materials": ["LIN", "SHW", "APD", "NEM"],
     "Real Estate": ["AMT", "PLD", "O"],
-    "Automotive": ["F", "GM", "TSLA"]
+    "Automotive": ["F", "GM", "TSLA"],
 }
 
 UNIVERSE = [ticker for tickers in SECTORS.values() for ticker in tickers]

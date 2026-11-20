@@ -1,5 +1,4 @@
-"""
-ML alpha model: feature engineering, model training, walk-forward validation.
+"""ML alpha model: feature engineering, model training, walk-forward validation.
 
 Architecture
 ────────────
@@ -74,8 +73,11 @@ Leakage discipline (same rules as factors.py)
   feeding into a scaler, or `min_periods` guards).
 - Features are z-scored against the PRECEDING `scale_window` observations only
   (statistics shifted by one row, so a value never inflates its own
-  denominator) — no full-sample normalisation. The default scale is
-  median/MAD (EDA section 8, Insights #1–#3); see ``FeatureBuilder``.
+  denominator) — no full-sample normalisation. The scaler is the shared
+  ``src.data.preprocessing`` one, the same code the EDA notebook runs:
+  ``RobustRollingScaler`` (median/MAD, the default; EDA section 8, Insights
+  #1–#3) or ``RollingScaler`` (mean/std, ``robust=False``), always with
+  ``shift=True``. See ``FeatureBuilder``.
 - Walk-forward folds drop ``purge`` dates, equal to the label horizon, between
   the last training date and the first validation date. What leaks is a TRAINING
   label whose forward window reaches into the validation period; a validation
@@ -101,32 +103,42 @@ from __future__ import annotations
 import copy
 import warnings
 from itertools import product
-from typing import Iterator, Sequence
+from typing import Callable, Iterator, Sequence
 
 import numpy as np
 import pandas as pd
-from numpy.lib.stride_tricks import sliding_window_view
 from sklearn.base import BaseEstimator, clone
+from sklearn.ensemble import GradientBoostingClassifier, RandomForestClassifier
 from sklearn.inspection import permutation_importance
 from sklearn.linear_model import LogisticRegression
-from sklearn.ensemble import RandomForestClassifier, GradientBoostingClassifier
 from sklearn.metrics import (
-    accuracy_score, roc_auc_score,
-    average_precision_score, balanced_accuracy_score, log_loss,
+    accuracy_score,
+    average_precision_score,
+    balanced_accuracy_score,
+    log_loss,
+    roc_auc_score,
 )
 from sklearn.preprocessing import label_binarize
 
 try:
     from xgboost import XGBClassifier
+
     _HAS_XGB = True
 except ImportError:
     _HAS_XGB = False
 
 from src.config.config import RANDOM_STATE, VAL_END
+from src.data.preprocessing import RobustRollingScaler, RollingScaler
 from src.factors.factors import (
-    momentum, short_term_reversal, low_volatility,
-    value_proxy, volume_trend, cross_sectional_zscore,
-    forward_returns, low_beta, sector_neutralize, size_liquidity,
+    cross_sectional_zscore,
+    forward_returns,
+    low_beta,
+    low_volatility,
+    momentum,
+    sector_neutralize,
+    short_term_reversal,
+    size_liquidity,
+    value_proxy,
 )
 
 # Label horizon, in trading days, shared by ``LabelBuilder``, ``WalkForwardCV.purge``
@@ -140,109 +152,12 @@ DEFAULT_LABEL_HORIZON = 21
 
 
 # ═══════════════════════════════════════════════════════════════
-# Causal scaling
-# ═══════════════════════════════════════════════════════════════
-
-# Makes the MAD comparable to a standard deviation for Gaussian data. Same
-# constant as ``preprocessing.RobustRollingScaler.SCALE``.
-_MAD_TO_STD = 1.4826
-
-
-def _rolling_median_mad(
-    x     : np.ndarray,
-    window: int,
-    chunk : int = 400,
-) -> tuple[np.ndarray, np.ndarray]:
-    """
-    Rolling median and median absolute deviation over the `window` rows ending
-    at each row (the current row included).
-
-    Same values as ``Series.rolling(window).median()`` and
-    ``Series.rolling(window).apply(lambda w: np.median(np.abs(w - np.median(w))), raw=True)``
-    (a window that contains a NaN gives NaN), but about four times faster: the
-    windows are a strided view and both medians are taken in C, a block of rows
-    at a time.
-
-    Args:
-        x (np.ndarray): 1-D float array.
-        window (int): Window length in rows.
-        chunk (int, optional): Rows per block; bounds the temporary memory.
-            Defaults to 400.
-
-    Returns:
-        tuple[np.ndarray, np.ndarray]: (median, mad), same length as ``x``,
-            NaN for the first ``window - 1`` rows.
-    """
-    n   = len(x)
-    med = np.full(n, np.nan)
-    mad = np.full(n, np.nan)
-    if n < window:
-        return med, mad
-
-    windows = sliding_window_view(x, window)            # (n - window + 1, window), no copy
-    with warnings.catch_warnings():
-        warnings.simplefilter("ignore", RuntimeWarning)  # older numpy warns on NaN windows
-        for start in range(0, windows.shape[0], chunk):
-            block = windows[start:start + chunk]
-            m     = np.median(block, axis=1)
-            d     = np.median(np.abs(block - m[:, None]), axis=1)
-            rows  = slice(window - 1 + start, window - 1 + start + len(m))
-            med[rows], mad[rows] = m, d
-    return med, mad
-
-
-def _scale_causal(
-    frame : pd.DataFrame,
-    window: int,
-    robust: bool,
-    clip  : float | None,
-) -> pd.DataFrame:
-    """
-    z-scores every column against the `window` rows that PRECEDE each row, then clips.
-
-    The centre and the scale are computed over rows t-window … t-1 (statistics
-    shifted by one row), so the value at t never inflates its own denominator
-    (EDA section 8, Insight #1) and nothing after t is used. The first `window`
-    rows of a column are NaN, as is any row whose window contains a NaN.
-
-    Args:
-        frame (pd.DataFrame): One time series per column, one row per
-            observation (no gaps: drop NaN rows first so a window is `window`
-            real observations).
-        window (int): Lookback in rows.
-        robust (bool): True → median and 1.4826 × MAD (breakdown point 50%: one
-            crash day does not squash the following year). False → mean and
-            standard deviation.
-        clip (float | None): Clamp the output to [-clip, +clip]. None → no clip.
-
-    Returns:
-        pd.DataFrame: Scaled frame, same index and columns. A window whose scale
-            is zero (a constant feature) gives NaN, not ±inf.
-    """
-    out: dict[str, pd.Series] = {}
-    for col in frame.columns:
-        x = frame[col]
-        if robust:
-            med, mad = _rolling_median_mad(x.to_numpy(dtype=float), window)
-            centre   = pd.Series(med, index=frame.index).shift(1)
-            scale    = pd.Series(_MAD_TO_STD * mad, index=frame.index).shift(1)
-        else:
-            roll          = x.rolling(window, min_periods=window)
-            centre, scale = roll.mean().shift(1), roll.std().shift(1)
-
-        z = (x - centre) / scale.where(scale > 0)
-        out[col] = z.clip(-clip, clip) if clip is not None else z
-
-    return pd.DataFrame(out, index=frame.index)
-
-
-# ═══════════════════════════════════════════════════════════════
 # Feature engineering
 # ═══════════════════════════════════════════════════════════════
 
+
 class FeatureBuilder:
-    """
-    Builds a panel of ML features from price, return, and volume data.
+    """Builds a panel of ML features from price, return, and volume data.
 
     All features are computed per-ticker using only past information:
     - Technical indicators (RSI, MACD, Bollinger, ATR)
@@ -257,7 +172,10 @@ class FeatureBuilder:
     Scaling (EDA section 8)
     -----------------------
     Each feature is z-scored through time against its own preceding
-    `scale_window` rows, then clipped at ±`clip`:
+    `scale_window` rows, then clipped at ±`clip`. The work is done by the shared
+    ``src.data.preprocessing.RobustRollingScaler`` (``RollingScaler`` when
+    ``robust=False``) with ``shift=True``, the classes the EDA notebook uses, so
+    the notebook and the model scale features with the same code:
 
     - Statistics are shifted by one row, so a value never inflates its own
       denominator (Insight #1). On daily returns the self-inclusive z-score
@@ -307,13 +225,18 @@ class FeatureBuilder:
         Factor columns that get a sector-neutral twin. Default: the three that
         carried information in A's factor research (reversal, low-vol, low-beta;
         ``f_lowbeta`` only exists with ``extra_factors=True``).
+    n_jobs : int | None
+        Worker threads of the scaler, one feature column per task (numpy and pandas
+        release the GIL). 1 or None: serial (default). -1: every core. The scaling is
+        most of the build time; the features do not depend on this, they are equal to
+        the last bit.
     """
 
     DEFAULT_WINDOWS = {
-        "micro" : 5,
-        "short" : 21,
+        "micro": 5,
+        "short": 21,
         "medium": 63,
-        "long"  : 126,
+        "long": 126,
         "annual": 252,
     }
 
@@ -336,32 +259,34 @@ class FeatureBuilder:
 
     def __init__(
         self,
-        windows       : dict[str, int] | None = None,
-        scale_window  : int          = 252,
-        clip          : float | None = 5.0,
-        robust        : bool         = True,
-        extra_factors : bool         = False,
-        sector_map    : dict[str, str] | None = None,
+        windows: dict[str, int] | None = None,
+        scale_window: int = 252,
+        clip: float | None = 5.0,
+        robust: bool = True,
+        extra_factors: bool = False,
+        sector_map: dict[str, str] | None = None,
         sector_neutral: Sequence[str] = ("f_str", "f_lowvol", "f_lowbeta"),
+        n_jobs: int | None = 1,
     ):
-        self.windows        = windows or self.DEFAULT_WINDOWS
-        self.scale_window   = scale_window
-        self.clip           = clip
-        self.robust         = robust
-        self.extra_factors  = extra_factors
-        self.sector_map     = sector_map
+        self.windows = windows or self.DEFAULT_WINDOWS
+        self.scale_window = scale_window
+        self.clip = clip
+        self.robust = robust
+        self.extra_factors = extra_factors
+        self.sector_map = sector_map
         self.sector_neutral = tuple(sector_neutral)
+        self.n_jobs = n_jobs
+        self._make_scaler()  # a bad window / clip / n_jobs fails here, not half-way through build()
 
     # ── public ───────────────────────────────────────────────
 
     def build(
         self,
-        prices : pd.DataFrame,
+        prices: pd.DataFrame,
         returns: pd.DataFrame,
-        volume : pd.DataFrame | None = None,
+        volume: pd.DataFrame | None = None,
     ) -> pd.DataFrame:
-        """
-        Builds the full feature panel.
+        """Builds the full feature panel.
 
         Args:
             prices (pd.DataFrame): Adjusted close prices, dates × tickers.
@@ -376,8 +301,7 @@ class FeatureBuilder:
                 scaler need about two years), so drop NaN rows, or let
                 ``ModelTrainer`` do it, before fitting.
         """
-        tickers = [t for t in prices.columns
-                   if t in returns.columns and prices[t].notna().any()]
+        tickers = [t for t in prices.columns if t in returns.columns and prices[t].notna().any()]
 
         frames: list[pd.DataFrame] = []
 
@@ -399,10 +323,10 @@ class FeatureBuilder:
         for f in frames[1:]:
             panel = panel.join(f, how="outer")
 
-        # --- clip flag: any per-ticker feature at the bound (before regime / rank columns exist) ---
+        # --- clip flag: any per-ticker feature at the bound (before regime / rank columns) ---
         if self.clip is not None:
             has_data = panel.notna().any(axis=1)
-            hit      = (panel.abs() >= self.clip).any(axis=1)
+            hit = (panel.abs() >= self.clip).any(axis=1)
             panel["was_clipped"] = hit.astype(float).where(has_data)
 
         # --- market regime features: one value per date, broadcast to every ticker ---
@@ -415,9 +339,21 @@ class FeatureBuilder:
 
         return panel.dropna(how="all")
 
+    def _make_scaler(self) -> RobustRollingScaler | RollingScaler:
+        """Creates the shared causal scaler from ``src.data.preprocessing`` (``shift=True``)."""
+        scaler = RobustRollingScaler if self.robust else RollingScaler
+        return scaler(self.scale_window, self.clip, shift=True, n_jobs=self.n_jobs)
+
     def _scale(self, frame: pd.DataFrame) -> pd.DataFrame:
-        """Causal z-score + clip of every column (see ``_scale_causal``)."""
-        return _scale_causal(frame, self.scale_window, self.robust, self.clip)
+        """Causal z-score + clip of every column of `frame`.
+
+        The statistics of row t come from rows t-scale_window … t-1 (``shift=True``),
+        so the first `scale_window` rows of a column are NaN, as is any row whose window
+        contains a NaN, and a window with zero spread (a constant feature) gives NaN,
+        not ±inf. `frame` must have no gaps: drop its NaN rows first, so that a window
+        is `scale_window` real observations.
+        """
+        return self._make_scaler().transform(frame)
 
     @staticmethod
     def _with_ticker(frame: pd.DataFrame, ticker: str) -> pd.DataFrame:
@@ -432,7 +368,7 @@ class FeatureBuilder:
 
     def _technical(
         self,
-        prices : pd.DataFrame,
+        prices: pd.DataFrame,
         returns: pd.DataFrame,
         tickers: list[str],
     ) -> pd.DataFrame:
@@ -459,10 +395,10 @@ class FeatureBuilder:
             for w_name, w in self.windows.items():
                 if w < 5:
                     continue
-                roll  = p.rolling(w, min_periods=w)
+                roll = p.rolling(w, min_periods=w)
                 upper = roll.mean() + 2 * roll.std()
                 lower = roll.mean() - 2 * roll.std()
-                band  = (upper - lower).replace(0, np.nan)
+                band = (upper - lower).replace(0, np.nan)
                 feats[f"bb_pct_{w_name}"] = (p - lower) / band
 
             # ATR: average true range / close (normalised volatility proxy)
@@ -474,9 +410,7 @@ class FeatureBuilder:
 
             # Multi-horizon momentum (return over [t-w, t-1])
             for w_name, w in self.windows.items():
-                feats[f"mom_{w_name}"] = (
-                    np.log(p).shift(1) - np.log(p).shift(w)
-                )
+                feats[f"mom_{w_name}"] = np.log(p).shift(1) - np.log(p).shift(w)
 
             # Scale each feature
             df_ticker = pd.DataFrame(feats, index=p.index)
@@ -498,7 +432,7 @@ class FeatureBuilder:
 
             for w_name, w in self.windows.items():
                 roll = r.rolling(w, min_periods=w)
-                feats[f"vol_{w_name}"]  = roll.std()
+                feats[f"vol_{w_name}"] = roll.std()
                 feats[f"skew_{w_name}"] = roll.skew()
                 feats[f"kurt_{w_name}"] = roll.kurt()
 
@@ -519,23 +453,22 @@ class FeatureBuilder:
 
     def _factor_scores(
         self,
-        prices : pd.DataFrame,
+        prices: pd.DataFrame,
         returns: pd.DataFrame,
         tickers: list[str],
-        volume : pd.DataFrame | None = None,
+        volume: pd.DataFrame | None = None,
     ) -> pd.DataFrame:
-        """
-        Factor library scores (momentum, reversal, low-vol, value).
+        """Factor library scores (momentum, reversal, low-vol, value).
 
         With ``extra_factors`` also low-beta (and size-liquidity when ``volume`` is
         given); with ``sector_map`` also the sector-neutral twins ``f_*_sn``.
         """
         raw_factors = {
-            "f_mom_12_1" : momentum(prices, lookback=252, skip=21),
-            "f_mom_6_1"  : momentum(prices, lookback=126, skip=21),
-            "f_str"      : short_term_reversal(prices, lookback=5),
-            "f_lowvol"   : low_volatility(returns, window=63),
-            "f_value"    : value_proxy(prices, window=252),
+            "f_mom_12_1": momentum(prices, lookback=252, skip=21),
+            "f_mom_6_1": momentum(prices, lookback=126, skip=21),
+            "f_str": short_term_reversal(prices, lookback=5),
+            "f_lowvol": low_volatility(returns, window=63),
+            "f_value": value_proxy(prices, window=252),
         }
         if self.extra_factors:
             raw_factors["f_lowbeta"] = low_beta(returns, window=252)
@@ -549,7 +482,8 @@ class FeatureBuilder:
             for name in self.sector_neutral:
                 if name in raw_factors:
                     raw_factors[f"{name}_sn"] = sector_neutralize(
-                        raw_factors[name][tickers], self.sector_map)
+                        raw_factors[name][tickers], self.sector_map
+                    )
 
         # Cross-sectional z-score each factor before scaling — this is the
         # ranking step that removes the level and unit of each factor.
@@ -563,7 +497,7 @@ class FeatureBuilder:
             f_long.index.names = ["date", "ticker"]
             long_frames.append(f_long)
 
-        panel = pd.concat(long_frames, axis=1)
+        panel = pd.concat(long_frames, axis=1).sort_index()
 
         # Scale the already-cs-normalised factors through time. Rows where a
         # ticker has no factor value at all are dropped first (pandas >= 3 keeps
@@ -575,7 +509,7 @@ class FeatureBuilder:
         for ticker in tickers:
             if ticker not in panel.index.get_level_values("ticker"):
                 continue
-            sub    = panel.xs(ticker, level="ticker").dropna(how="all")
+            sub = panel.xs(ticker, level="ticker").dropna(how="all")
             scaled = self._scale(sub.drop(columns=keep_raw)) if keep_raw else self._scale(sub)
             if keep_raw:
                 scaled = scaled.join(sub[keep_raw])
@@ -585,7 +519,7 @@ class FeatureBuilder:
 
     def _volume_features(
         self,
-        volume : pd.DataFrame,
+        volume: pd.DataFrame,
         returns: pd.DataFrame,
         tickers: list[str],
     ) -> pd.DataFrame:
@@ -602,18 +536,18 @@ class FeatureBuilder:
             # Log volume z-score (volume surprises)
             log_v = np.log(v.replace(0, np.nan))
             for w_name, w in self.windows.items():
-                roll  = log_v.rolling(w, min_periods=w)
+                roll = log_v.rolling(w, min_periods=w)
                 feats[f"vol_trend_{w_name}"] = (log_v - roll.mean()) / roll.std()
 
             # Volume ratio: 5d / 63d
             feats["vol_ratio_5_63"] = (
-                v.rolling(5, min_periods=5).mean() /
-                v.rolling(63, min_periods=63).mean().replace(0, np.nan)
+                v.rolling(5, min_periods=5).mean()
+                / v.rolling(63, min_periods=63).mean().replace(0, np.nan)
             ).apply(np.log)
 
             # Price-volume divergence: momentum with shrinking volume is weaker
-            mom_5  = r.rolling(5, min_periods=5).sum()
-            v_ma5  = v.rolling(5, min_periods=5).mean()
+            mom_5 = r.rolling(5, min_periods=5).sum()
+            v_ma5 = v.rolling(5, min_periods=5).mean()
             v_ma63 = v.rolling(63, min_periods=63).mean().replace(0, np.nan)
             feats["pv_divergence"] = mom_5 * np.log(v_ma5 / v_ma63)
 
@@ -627,8 +561,7 @@ class FeatureBuilder:
         returns: pd.DataFrame,
         tickers: list[str],
     ) -> pd.DataFrame:
-        """
-        Market-regime indicators: one value per date, broadcast to every ticker.
+        """Market-regime indicators: one value per date, broadcast to every ticker.
 
         ``avg_corr_{name}`` is the average pairwise correlation of the universe's
         daily returns over the window ending at each date, the same quantity as
@@ -689,14 +622,13 @@ class FeatureBuilder:
 
         # Broadcast to (date, ticker): the same value for every ticker.
         index = pd.MultiIndex.from_product([regime.index, tickers], names=["date", "ticker"])
-        out   = regime.reindex(index.get_level_values("date"))
+        out = regime.reindex(index.get_level_values("date"))
         out.index = index
         return out
 
     @staticmethod
     def _rolling_avg_corr(values: np.ndarray, window: int) -> np.ndarray:
-        """
-        Average pairwise correlation over the `window` rows ending at each row.
+        """Average pairwise correlation over the `window` rows ending at each row.
 
         Only tickers with a complete window enter (one ticker's gap does not
         blank the date). A constant column has no defined correlation and counts
@@ -710,14 +642,14 @@ class FeatureBuilder:
             np.ndarray: One value per row, NaN until the first full window.
         """
         n_rows = len(values)
-        out    = np.full(n_rows, np.nan)
+        out = np.full(n_rows, np.nan)
 
         with warnings.catch_warnings():
-            warnings.simplefilter("ignore", RuntimeWarning)      # zero-variance columns: 0 / 0
+            warnings.simplefilter("ignore", RuntimeWarning)  # zero-variance columns: 0 / 0
             for end in range(window, n_rows + 1):
-                chunk = values[end - window:end]
-                keep  = ~np.isnan(chunk).any(axis=0)
-                k     = int(keep.sum())
+                chunk = values[end - window : end]
+                keep = ~np.isnan(chunk).any(axis=0)
+                k = int(keep.sum())
                 if k < 2:
                     continue
                 corr = np.nan_to_num(np.corrcoef(chunk[:, keep], rowvar=False), nan=0.0)
@@ -726,8 +658,7 @@ class FeatureBuilder:
 
     @staticmethod
     def _rsi(returns: pd.Series, window: int) -> pd.Series:
-        """
-        Relative Strength Index using Wilder's exponential smoothing.
+        """Relative Strength Index using Wilder's exponential smoothing.
 
         RSI = 100 - 100 / (1 + avg_gain / avg_loss)
 
@@ -741,14 +672,13 @@ class FeatureBuilder:
         avg_gain = gain.ewm(alpha=alpha, min_periods=window, adjust=False).mean()
         avg_loss = loss.ewm(alpha=alpha, min_periods=window, adjust=False).mean()
 
-        rs  = avg_gain / avg_loss.replace(0, np.nan)
+        rs = avg_gain / avg_loss.replace(0, np.nan)
         rsi = 100 - 100 / (1 + rs)
-        return rsi / 100 - 0.5   # centre at 0: above 0 = overbought, below = oversold
+        return rsi / 100 - 0.5  # centre at 0: above 0 = overbought, below = oversold
 
     @staticmethod
     def _add_cs_ranks(panel: pd.DataFrame) -> pd.DataFrame:
-        """
-        Adds daily cross-sectional rank for every feature.
+        """Adds daily cross-sectional rank for every feature.
 
         Rank features capture "this ticker is in the top decile of RSI today"
         rather than "this ticker's RSI is 0.7". The rank version is more stable
@@ -758,15 +688,14 @@ class FeatureBuilder:
         to the regime columns (identical for every ticker on a date, so their
         rank is constant) or to ``was_clipped`` (a flag).
         """
-        rank_cols = [c for c in panel.columns
-                     if not c.startswith(FeatureBuilder._NO_RANK_PREFIXES)]
+        rank_cols = [c for c in panel.columns if not c.startswith(FeatureBuilder._NO_RANK_PREFIXES)]
         if not rank_cols:
             return panel
 
         new_cols: dict[str, pd.Series] = {}
         for col in rank_cols:
-            unstacked = panel[col].unstack(level="ticker")   # dates × tickers
-            ranked    = unstacked.rank(axis=1, pct=True, na_option="keep") - 0.5
+            unstacked = panel[col].unstack(level="ticker")  # dates × tickers
+            ranked = unstacked.rank(axis=1, pct=True, na_option="keep") - 0.5
             restacked = ranked.stack()
             restacked.index.names = ["date", "ticker"]
             new_cols[f"{col}_cs_rank"] = restacked
@@ -779,9 +708,9 @@ class FeatureBuilder:
 # Label construction
 # ═══════════════════════════════════════════════════════════════
 
+
 class LabelBuilder:
-    """
-    Constructs classification or regression labels from forward returns.
+    """Constructs classification or regression labels from forward returns.
 
     Three label types:
     - ``sign``          : 1 if forward return > 0, else 0.
@@ -795,8 +724,8 @@ class LabelBuilder:
 
     def __init__(
         self,
-        horizon : int   = DEFAULT_LABEL_HORIZON,
-        mode    : str   = "cross_sectional",
+        horizon: int = DEFAULT_LABEL_HORIZON,
+        mode: str = "cross_sectional",
         quantile: float = 0.2,
     ):
         # The default horizon (``DEFAULT_LABEL_HORIZON`` = 21, was 5) comes from the
@@ -815,12 +744,13 @@ class LabelBuilder:
         # (section C).
         if mode not in ("sign", "cross_sectional", "tertile"):
             raise ValueError("mode must be 'sign', 'cross_sectional', or 'tertile'")
-        self.horizon  = horizon
-        self.mode     = mode
+        self.horizon = horizon
+        self.mode = mode
         self.quantile = quantile
 
     def build(self, returns: pd.DataFrame) -> pd.Series:
-        """
+        """Builds forward-return classification labels.
+
         Args:
             returns (pd.DataFrame): Log returns, dates × tickers.
 
@@ -833,22 +763,23 @@ class LabelBuilder:
             labels = (fwd > 0).astype(float).where(fwd.notna())
 
         elif self.mode == "cross_sectional":
-            ranks  = fwd.rank(axis=1, ascending=True, method="first")
+            ranks = fwd.rank(axis=1, ascending=True, method="first")
             n_valid = fwd.notna().sum(axis=1)
-            k       = (n_valid * self.quantile).round().astype(int).clip(lower=1)
-            labels  = pd.DataFrame(np.nan, index=fwd.index, columns=fwd.columns)
-            labels  = labels.mask(ranks.le(k, axis=0), 0.0)
-            labels  = labels.mask(ranks.gt(n_valid.sub(k, axis=0), axis=0), 1.0)
+            k = (n_valid * self.quantile).round().astype(int).clip(lower=1)
+            labels = pd.DataFrame(np.nan, index=fwd.index, columns=fwd.columns)
+            labels = labels.mask(ranks.le(k, axis=0), 0.0)
+            labels = labels.mask(ranks.gt(n_valid.sub(k, axis=0), axis=0), 1.0)
 
         elif self.mode == "tertile":
+
             def _tertile(row):
                 valid = row.dropna()
                 if len(valid) < 6:
                     return pd.Series(np.nan, index=row.index)
-                lo, hi = valid.quantile(1/3), valid.quantile(2/3)
-                out    = pd.Series(np.nan, index=row.index)
-                out[row <= lo]  = 0.0
-                out[row >= hi]  = 2.0
+                lo, hi = valid.quantile(1 / 3), valid.quantile(2 / 3)
+                out = pd.Series(np.nan, index=row.index)
+                out[row <= lo] = 0.0
+                out[row >= hi] = 2.0
                 out[(row > lo) & (row < hi)] = 1.0
                 return out
 
@@ -866,9 +797,9 @@ class LabelBuilder:
 # Walk-forward cross-validation
 # ═══════════════════════════════════════════════════════════════
 
+
 class WalkForwardCV:
-    """
-    Walk-forward cross-validation on DATES, with a purge against label overlap.
+    """Walk-forward cross-validation on DATES, with a purge against label overlap.
 
     Every fold:
         TRAIN: dates[train_start : val_start - gap]
@@ -924,29 +855,29 @@ class WalkForwardCV:
 
     def __init__(
         self,
-        min_train_size: int = 504,   # 2 years
-        val_size      : int = 126,   # 6 months
-        step          : int = 63,    # advance quarterly
-        embargo       : int = 0,
-        purge         : int = DEFAULT_LABEL_HORIZON,
-        start         = None,
-        end           = None,
+        min_train_size: int = 504,  # 2 years
+        val_size: int = 126,  # 6 months
+        step: int = 63,  # advance quarterly
+        embargo: int = 0,
+        purge: int = DEFAULT_LABEL_HORIZON,
+        start=None,
+        end=None,
         max_train_size: int | None = None,
-        min_val_size  : int = 21,
+        min_val_size: int = 21,
     ):
         if min(embargo, purge) < 0:
             raise ValueError("purge and embargo must be >= 0")
         if step < 1 or val_size < 1 or min_train_size < 1:
             raise ValueError("step, val_size and min_train_size must be >= 1")
         self.min_train_size = min_train_size
-        self.val_size       = val_size
-        self.step           = step
-        self.embargo        = embargo
-        self.purge          = purge
-        self.start          = start
-        self.end            = end
+        self.val_size = val_size
+        self.step = step
+        self.embargo = embargo
+        self.purge = purge
+        self.start = start
+        self.end = end
         self.max_train_size = max_train_size
-        self.min_val_size   = min_val_size
+        self.min_val_size = min_val_size
 
     @property
     def gap(self) -> int:
@@ -957,8 +888,7 @@ class WalkForwardCV:
         self,
         index: pd.Index,
     ) -> Iterator[tuple[pd.Index, pd.Index]]:
-        """
-        Generates (train_index, val_index) pairs.
+        """Generates (train_index, val_index) pairs.
 
         Args:
             index (pd.Index): Sorted DatetimeIndex of all available dates. Only dates
@@ -971,7 +901,7 @@ class WalkForwardCV:
         dates = pd.Index(index).unique().sort_values()
         if self.end is not None:
             dates = dates[dates <= pd.Timestamp(self.end)]
-        n   = len(dates)
+        n = len(dates)
         gap = self.gap
 
         first = self.min_train_size + gap
@@ -983,8 +913,10 @@ class WalkForwardCV:
             val_end = min(val_start + self.val_size, n)
             if val_end - val_start < min_val:
                 break
-            train_end   = val_start - gap
-            train_start = 0 if self.max_train_size is None else max(0, train_end - self.max_train_size)
+            train_end = val_start - gap
+            train_start = (
+                0 if self.max_train_size is None else max(0, train_end - self.max_train_size)
+            )
             yield dates[train_start:train_end], dates[val_start:val_end]
 
     def n_splits(self, index: pd.Index) -> int:
@@ -994,8 +926,15 @@ class WalkForwardCV:
     def summary(self, index: pd.Index) -> pd.DataFrame:
         """One row per fold with its train and validation spans (dates and counts)."""
         rows = [
-            {"fold": i, "train_start": tr[0], "train_end": tr[-1], "n_train_dates": len(tr),
-             "val_start": va[0], "val_end": va[-1], "n_val_dates": len(va)}
+            {
+                "fold": i,
+                "train_start": tr[0],
+                "train_end": tr[-1],
+                "n_train_dates": len(tr),
+                "val_start": va[0],
+                "val_end": va[-1],
+                "n_val_dates": len(va),
+            }
             for i, (tr, va) in enumerate(self.split(index))
         ]
         return pd.DataFrame(rows).set_index("fold") if rows else pd.DataFrame()
@@ -1005,9 +944,9 @@ class WalkForwardCV:
 # Model catalogue
 # ═══════════════════════════════════════════════════════════════
 
+
 def default_models(random_state: int = 42) -> dict[str, BaseEstimator]:
-    """
-    Returns the catalogue of models used in the comparison.
+    """Returns the catalogue of models used in the comparison.
 
     Each model is constructed with sensible defaults for daily equity data:
     - LR: L2 regularisation, C=0.1 (conservative — high regularisation).
@@ -1026,25 +965,41 @@ def default_models(random_state: int = 42) -> dict[str, BaseEstimator]:
     """
     models: dict[str, BaseEstimator] = {
         "logistic_regression": LogisticRegression(
-            C=0.1, max_iter=500, solver="lbfgs",
-            class_weight="balanced", random_state=random_state,
+            C=0.1,
+            max_iter=500,
+            solver="lbfgs",
+            class_weight="balanced",
+            random_state=random_state,
         ),
         "random_forest": RandomForestClassifier(
-            n_estimators=200, max_depth=4, min_samples_leaf=50,
-            n_jobs=-1, class_weight="balanced", random_state=random_state,
+            n_estimators=200,
+            max_depth=4,
+            min_samples_leaf=50,
+            n_jobs=-1,
+            class_weight="balanced",
+            random_state=random_state,
         ),
         "gradient_boosting": GradientBoostingClassifier(
-            n_estimators=100, max_depth=3, learning_rate=0.05,
-            subsample=0.8, min_samples_leaf=50, random_state=random_state,
+            n_estimators=100,
+            max_depth=3,
+            learning_rate=0.05,
+            subsample=0.8,
+            min_samples_leaf=50,
+            random_state=random_state,
         ),
     }
 
     if _HAS_XGB:
         models["xgboost"] = XGBClassifier(
-            n_estimators=200, max_depth=3, learning_rate=0.05,
-            subsample=0.8, colsample_bytree=0.8,
+            n_estimators=200,
+            max_depth=3,
+            learning_rate=0.05,
+            subsample=0.8,
+            colsample_bytree=0.8,
             min_child_weight=50,
-            eval_metric="logloss", n_jobs=-1, random_state=random_state,
+            eval_metric="logloss",
+            n_jobs=-1,
+            random_state=random_state,
         )
 
     return models
@@ -1054,14 +1009,14 @@ def default_models(random_state: int = 42) -> dict[str, BaseEstimator]:
 # Metrics
 # ═══════════════════════════════════════════════════════════════
 
+
 def fold_metrics(
-    y_true    : np.ndarray,
-    y_pred    : np.ndarray,
-    y_prob    : np.ndarray,
-    classes   : np.ndarray,
+    y_true: np.ndarray,
+    y_pred: np.ndarray,
+    y_prob: np.ndarray,
+    classes: np.ndarray,
 ) -> dict:
-    """
-    Computes the standard model-evaluation metrics for one fold.
+    """Computes the standard model-evaluation metrics for one fold.
 
     Accuracy and AUC alone are insufficient for financial ML: a model that
     predicts "up" every day gets 52% accuracy. The IC (rank correlation
@@ -1079,7 +1034,7 @@ def fold_metrics(
     """
     metrics: dict[str, float] = {}
 
-    metrics["accuracy"]     = float(accuracy_score(y_true, y_pred))
+    metrics["accuracy"] = float(accuracy_score(y_true, y_pred))
 
     if len(classes) == 2:
         pos_col = 1 if 1 in classes else classes[-1]
@@ -1087,10 +1042,11 @@ def fold_metrics(
         prob_pos = y_prob[:, col_idx]
         with warnings.catch_warnings():
             warnings.simplefilter("ignore")
-            metrics["roc_auc"]       = float(roc_auc_score(y_true, prob_pos))
+            metrics["roc_auc"] = float(roc_auc_score(y_true, prob_pos))
             metrics["avg_precision"] = float(average_precision_score(y_true, prob_pos))
         # IC: spearman between P(up) and binary label (equivalent to rank IC)
         from scipy.stats import spearmanr
+
         ic, _ = spearmanr(prob_pos, y_true)
         metrics["ic_prob"] = float(ic)
     else:
@@ -1102,7 +1058,7 @@ def fold_metrics(
                 roc_auc_score(y_bin, y_prob, multi_class="ovr", average="macro")
             )
         metrics["avg_precision"] = float(np.nan)
-        metrics["ic_prob"]       = float(np.nan)
+        metrics["ic_prob"] = float(np.nan)
 
     with warnings.catch_warnings():
         warnings.simplefilter("ignore")
@@ -1112,12 +1068,11 @@ def fold_metrics(
 
 
 def feature_importance_df(
-    model     : BaseEstimator,
+    model: BaseEstimator,
     feature_names: list[str],
     model_name: str,
 ) -> pd.DataFrame:
-    """
-    Extracts feature importance from a fitted model.
+    """Extracts feature importance from a fitted model.
 
     Uses ``feature_importances_`` for tree-based models and the absolute value
     of ``coef_`` for linear models. Returns a DataFrame sorted descending.
@@ -1137,11 +1092,17 @@ def feature_importance_df(
     else:
         return pd.DataFrame()
 
-    df = pd.DataFrame({
-        "feature"   : feature_names,
-        "importance": imp,
-        "model"     : model_name,
-    }).sort_values("importance", ascending=False).reset_index(drop=True)
+    df = (
+        pd.DataFrame(
+            {
+                "feature": feature_names,
+                "importance": imp,
+                "model": model_name,
+            }
+        )
+        .sort_values("importance", ascending=False)
+        .reset_index(drop=True)
+    )
     return df
 
 
@@ -1149,9 +1110,9 @@ def feature_importance_df(
 # Model trainer
 # ═══════════════════════════════════════════════════════════════
 
+
 class ModelTrainer:
-    """
-    Fits a model on a training slice and evaluates it on a validation slice.
+    """Fits a model on a training slice and evaluates it on a validation slice.
 
     Handles NaN removal, class verification (at least 2 classes must appear
     in each training fold), and prediction in a single place so the walk-
@@ -1167,21 +1128,22 @@ class ModelTrainer:
 
     def __init__(self, model: BaseEstimator, name: str):
         self.model = model
-        self.name  = name
+        self.name = name
 
     def fit_predict(
         self,
         X_train: pd.DataFrame,
         y_train: pd.Series,
-        X_val  : pd.DataFrame,
-        y_val  : pd.Series,
+        X_val: pd.DataFrame,
+        y_val: pd.Series,
     ) -> dict:
-        """
-        Trains on (X_train, y_train), evaluates on (X_val, y_val).
+        """Trains on (X_train, y_train), evaluates on (X_val, y_val).
 
         Args:
-            X_train, X_val (pd.DataFrame): Feature matrices.
-            y_train, y_val (pd.Series): Labels.
+            X_train (pd.DataFrame): Training feature matrix.
+            y_train (pd.Series): Training labels.
+            X_val (pd.DataFrame): Validation feature matrix.
+            y_val (pd.Series): Validation labels.
 
         Returns:
             dict: Contains ``metrics`` (from ``fold_metrics``),
@@ -1191,7 +1153,7 @@ class ModelTrainer:
         """
         # Align and drop NaNs
         train_valid = X_train.join(y_train.rename("__label__"), how="inner").dropna()
-        val_valid   = X_val.join(y_val.rename("__label__"), how="inner").dropna()
+        val_valid = X_val.join(y_val.rename("__label__"), how="inner").dropna()
 
         if len(train_valid) < 100 or len(val_valid) < 20:
             return {"error": "insufficient data after NaN removal"}
@@ -1224,17 +1186,17 @@ class ModelTrainer:
             y_prob = full_prob
 
         metrics = fold_metrics(yvl, y_pred, y_prob, classes)
-        fi_df   = feature_importance_df(
+        fi_df = feature_importance_df(
             fitted, list(val_valid.drop(columns="__label__").columns), self.name
         )
 
         return {
-            "metrics"            : metrics,
-            "feature_importance" : fi_df,
-            "n_train"            : len(train_valid),
-            "n_val"              : len(val_valid),
-            "classes"            : classes,
-            "model"              : fitted,
+            "metrics": metrics,
+            "feature_importance": fi_df,
+            "n_train": len(train_valid),
+            "n_val": len(val_valid),
+            "classes": classes,
+            "model": fitted,
         }
 
 
@@ -1242,16 +1204,16 @@ class ModelTrainer:
 # Walk-forward validation runner
 # ═══════════════════════════════════════════════════════════════
 
+
 def walk_forward_validate(
-    features     : pd.DataFrame,
-    labels       : pd.Series,
-    models       : dict[str, BaseEstimator],
-    cv           : WalkForwardCV | None = None,
-    feature_cols : list[str] | None = None,
+    features: pd.DataFrame,
+    labels: pd.Series,
+    models: dict[str, BaseEstimator],
+    cv: WalkForwardCV | None = None,
+    feature_cols: list[str] | None = None,
     allow_overlap: bool = False,
 ) -> dict[str, pd.DataFrame]:
-    """
-    Full walk-forward validation across all models and all folds.
+    """Full walk-forward validation across all models and all folds.
 
     For each fold and each model:
         1. Slice features and labels to the fold's train/val windows.
@@ -1292,9 +1254,8 @@ def walk_forward_validate(
     # observed, labelled row count: the first two years of a feature panel are
     # warm-up NaN, and counting them would spend `min_train_size` and the
     # embargo on rows no model can use (fold 0 would train on a few dozen rows).
-    usable    = features.dropna().index.intersection(labels.dropna().index)
+    usable = features.dropna().index.intersection(labels.dropna().index)
     all_dates = usable.get_level_values("date").unique().sort_values()
-    n_folds   = cv.n_splits(all_dates)
 
     results: dict[str, list[dict]] = {name: [] for name in models}
     fi_records: list[pd.DataFrame] = []
@@ -1304,37 +1265,39 @@ def walk_forward_validate(
     for fold_idx, (train_dates, val_dates) in enumerate(cv.split(all_dates)):
         X_train = features[features.index.get_level_values("date").isin(train_dates)]
         y_train = labels[labels.index.get_level_values("date").isin(train_dates)]
-        X_val   = features[features.index.get_level_values("date").isin(val_dates)]
-        y_val   = labels[labels.index.get_level_values("date").isin(val_dates)]
+        X_val = features[features.index.get_level_values("date").isin(val_dates)]
+        y_val = labels[labels.index.get_level_values("date").isin(val_dates)]
 
         fold_start = str(val_dates.min().date())
-        fold_end   = str(val_dates.max().date())
+        fold_end = str(val_dates.max().date())
 
         for name, trainer in trainers.items():
             result = trainer.fit_predict(X_train, y_train, X_val, y_val)
 
             if "error" in result:
-                results[name].append({
-                    "fold"  : fold_idx,
-                    "start" : fold_start,
-                    "end"   : fold_end,
-                    "error" : result["error"],
-                })
+                results[name].append(
+                    {
+                        "fold": fold_idx,
+                        "start": fold_start,
+                        "end": fold_end,
+                        "error": result["error"],
+                    }
+                )
                 continue
 
             row = {
-                "fold"   : fold_idx,
-                "start"  : fold_start,
-                "end"    : fold_end,
+                "fold": fold_idx,
+                "start": fold_start,
+                "end": fold_end,
                 "n_train": result["n_train"],
-                "n_val"  : result["n_val"],
+                "n_val": result["n_val"],
                 **result["metrics"],
             }
             results[name].append(row)
 
             if not result["feature_importance"].empty:
                 fi_df = result["feature_importance"].copy()
-                fi_df["fold"]  = fold_idx
+                fi_df["fold"] = fold_idx
                 fi_df["model"] = name
                 fi_records.append(fi_df)
 
@@ -1387,17 +1350,16 @@ _PARAM_GRIDS: dict[str, list[dict]] = {
 
 
 def tune_hyperparameters(
-    model_name  : str,
-    base_model  : BaseEstimator,
-    X_train     : pd.DataFrame,
-    y_train     : pd.Series,
-    X_val       : pd.DataFrame,
-    y_val       : pd.Series,
-    metric      : str = "roc_auc",
-    param_grid  : list[dict] | None = None,
+    model_name: str,
+    base_model: BaseEstimator,
+    X_train: pd.DataFrame,
+    y_train: pd.Series,
+    X_val: pd.DataFrame,
+    y_val: pd.Series,
+    metric: str = "roc_auc",
+    param_grid: list[dict] | None = None,
 ) -> dict:
-    """
-    Grid search over ``param_grid`` using the validation fold as the criterion.
+    """Grid search over ``param_grid`` using the validation fold as the criterion.
 
     Prefer ``grid_search_wf``: it scores every configuration on several walk-forward folds
     and ranks by ``mean - penalty * std``, instead of the arg-max of one fold, which rewards
@@ -1416,8 +1378,10 @@ def tune_hyperparameters(
     Args:
         model_name (str): Key into ``_PARAM_GRIDS`` if ``param_grid`` is None.
         base_model (BaseEstimator): Unfitted estimator (used as template).
-        X_train, y_train: Training features and labels.
-        X_val, y_val: Validation features and labels (scoring criterion).
+        X_train (pd.DataFrame): Training features.
+        y_train (pd.Series): Training labels.
+        X_val (pd.DataFrame): Validation features (scoring criterion).
+        y_val (pd.Series): Validation labels (scoring criterion).
         metric (str): Metric to maximise. One of "roc_auc", "accuracy",
             "avg_precision", "ic_prob". Defaults to "roc_auc".
         param_grid (list[dict] | None): Custom grid. If None, uses the built-in
@@ -1440,7 +1404,6 @@ def tune_hyperparameters(
             )
         param_grid = _PARAM_GRIDS[model_name]
 
-    trainer = ModelTrainer(base_model, model_name)
     scored: list[tuple[dict, float, BaseEstimator]] = []
 
     for params in param_grid:
@@ -1465,10 +1428,10 @@ def tune_hyperparameters(
     best_params, best_score, best_model = scored[0]
 
     return {
-        "best_params" : best_params,
-        "best_score"  : best_score,
-        "best_model"  : best_model,
-        "all_results" : [(p, s) for p, s, _ in scored],
+        "best_params": best_params,
+        "best_score": best_score,
+        "best_model": best_model,
+        "all_results": [(p, s) for p, s, _ in scored],
     }
 
 
@@ -1487,8 +1450,7 @@ _METRIC_COLS = ["accuracy", "balanced_acc", "roc_auc", "avg_precision", "log_los
 
 
 def _check_purge(cv: WalkForwardCV, labels: pd.Series, allow_overlap: bool = False) -> None:
-    """
-    Raises if the fold gap is shorter than the label horizon recorded on ``labels``.
+    """Raises if the fold gap is shorter than the label horizon recorded on ``labels``.
 
     ``LabelBuilder.build`` and ``build_ml_dataset`` store the horizon in
     ``labels.attrs["horizon"]``. Labels from elsewhere carry no horizon and are not checked.
@@ -1533,28 +1495,27 @@ def _oos_metrics(y_true: np.ndarray, proba: np.ndarray) -> dict:
     from scipy.stats import spearmanr
 
     hard = (proba >= 0.5).astype(int)
-    out["accuracy"]      = float(accuracy_score(y_true, hard))
-    out["balanced_acc"]  = float(balanced_accuracy_score(y_true, hard))
-    out["roc_auc"]       = float(roc_auc_score(y_true, proba))
+    out["accuracy"] = float(accuracy_score(y_true, hard))
+    out["balanced_acc"] = float(balanced_accuracy_score(y_true, hard))
+    out["roc_auc"] = float(roc_auc_score(y_true, proba))
     out["avg_precision"] = float(average_precision_score(y_true, proba))
-    out["log_loss_val"]  = float(log_loss(y_true, np.clip(proba, 1e-6, 1 - 1e-6)))
+    out["log_loss_val"] = float(log_loss(y_true, np.clip(proba, 1e-6, 1 - 1e-6)))
     with warnings.catch_warnings():
         warnings.simplefilter("ignore")
-        out["ic_prob"]   = float(spearmanr(proba, y_true)[0])
+        out["ic_prob"] = float(spearmanr(proba, y_true)[0])
     return out
 
 
 def oos_permutation_importance(
-    model,
-    X_test      : pd.DataFrame,
-    y_test      : pd.Series,
-    n_repeats   : int = 5,
-    max_rows    : int = 20000,
+    model: BaseEstimator,
+    X_test: pd.DataFrame,
+    y_test: pd.Series,
+    n_repeats: int = 5,
+    max_rows: int = 20000,
     random_state: int = RANDOM_STATE,
-    n_jobs      : int | None = None,
+    n_jobs: int | None = None,
 ) -> pd.Series:
-    """
-    Drop in out-of-sample AUC when each feature is shuffled.
+    """Drop in out-of-sample AUC when each feature is shuffled.
 
     Measured on held-out rows, so it shows what the model uses to generalise, not what it
     memorised. ``feature_importance_df`` (impurity of the trees, |coef| of linear models)
@@ -1563,7 +1524,7 @@ def oos_permutation_importance(
     one shares its drop with it, so read a group of correlated features together.
 
     Args:
-        model: A fitted classifier with ``predict_proba``.
+        model (BaseEstimator): A fitted classifier with ``predict_proba``.
         X_test (pd.DataFrame): Held-out features (labelled rows only).
         y_test (pd.Series): Held-out labels in {0, 1}.
         n_repeats (int, optional): Shuffles per feature. Defaults to 5.
@@ -1581,20 +1542,26 @@ def oos_permutation_importance(
     if len(X_test) > max_rows:
         idx = np.random.default_rng(random_state).choice(len(X_test), max_rows, replace=False)
         X_test, y = X_test.iloc[idx], y.iloc[idx]
-    r = permutation_importance(model, X_test, y, scoring="roc_auc", n_repeats=n_repeats,
-                               random_state=random_state, n_jobs=n_jobs)
+    r = permutation_importance(
+        model,
+        X_test,
+        y,
+        scoring="roc_auc",
+        n_repeats=n_repeats,
+        random_state=random_state,
+        n_jobs=n_jobs,
+    )
 
     return pd.Series(r.importances_mean, index=X_test.columns).sort_values(ascending=False)
 
 
 def _prepare(
-    features    : pd.DataFrame,
-    labels      : pd.Series,
+    features: pd.DataFrame,
+    labels: pd.Series,
     feature_cols: Sequence[str] | None,
-    forward     : pd.Series | pd.DataFrame | None,
+    forward: pd.Series | pd.DataFrame | None,
 ) -> tuple[pd.DataFrame, pd.Series, pd.Series | None, pd.Series]:
-    """
-    Complete-feature design matrix with its labels, forward returns and row counts.
+    """Complete-feature design matrix with its labels, forward returns and row counts.
 
     Returns ``(X, y, fwd, rows_per_date)``: ``X`` keeps only rows with every feature present
     (the rows a model can score); ``y`` is aligned to it and is NaN where a row has no label
@@ -1608,13 +1575,16 @@ def _prepare(
 
     seen = set(pd.unique(y.dropna()))
     if not seen <= {0, 1, 0.0, 1.0}:
-        raise ValueError(f"binary labels in {{0, 1}} are needed (mode 'cross_sectional' or 'sign'), got {sorted(seen)}")
+        raise ValueError(
+            f"binary labels in {{0, 1}} are needed (mode 'cross_sectional' or 'sign'), "
+            f"got {sorted(seen)}"
+        )
 
     if y.notna().all():
         warnings.warn(
             "every row of the design matrix has a label, so the out-of-sample scores will cover "
             "only labelled rows. For a cross-sectional label that is the realised top and bottom "
-            "quintile: look-ahead. Build the dataset with build_ml_dataset(..., keep_unlabelled=True).",
+            "quintile: look-ahead. Build with build_ml_dataset(..., keep_unlabelled=True).",
             stacklevel=3,
         )
 
@@ -1627,20 +1597,20 @@ def _prepare(
 
 
 def _walk_forward(
-    X         : pd.DataFrame,
-    y         : pd.Series,
-    fwd       : pd.Series | None,
+    X: pd.DataFrame,
+    y: pd.Series,
+    fwd: pd.Series | None,
     rows_per_date: pd.Series,
     model,
-    cv        : WalkForwardCV,
+    cv: WalkForwardCV,
     importance: bool,
-    n_repeats : int,
-    max_rows  : int,
+    n_repeats: int,
+    max_rows: int,
 ) -> dict:
-    """Fits a fresh model per fold and scores every row of the validation dates (see ``walk_forward_predict``)."""
-    dates       = X.index.get_level_values(0)
-    fold_dates  = dates.unique().sort_values()
-    labelled    = y.notna().to_numpy()
+    """Fits a fresh model per fold and scores validation rows (see ``walk_forward_predict``)."""
+    dates = X.index.get_level_values(0)
+    fold_dates = dates.unique().sort_values()
+    labelled = y.notna().to_numpy()
     rows, parts, imps, splits = [], [], {}, []
 
     for i, (tr_dates, va_dates) in enumerate(cv.split(fold_dates)):
@@ -1648,14 +1618,25 @@ def _walk_forward(
         tr = dates.isin(tr_dates) & labelled
         va = dates.isin(va_dates)
 
-        row = {"fold": i, "start": str(va_dates[0].date()), "end": str(va_dates[-1].date()),
-               "train_end": str(tr_dates[-1].date()), "n_train": int(tr.sum()), "n_val": int(va.sum()),
-               "n_unscored": int(rows_per_date.reindex(va_dates).fillna(0).sum()) - int(va.sum())}
+        row = {
+            "fold": i,
+            "start": str(va_dates[0].date()),
+            "end": str(va_dates[-1].date()),
+            "train_end": str(tr_dates[-1].date()),
+            "n_train": int(tr.sum()),
+            "n_val": int(va.sum()),
+            "n_unscored": int(rows_per_date.reindex(va_dates).fillna(0).sum()) - int(va.sum()),
+        }
 
         y_tr = y[tr].astype(int)
         if len(y_tr) < _MIN_TRAIN_ROWS or y_tr.nunique() < 2:
-            rows.append({**row, "error": f"unusable training fold: {len(y_tr)} labelled rows, "
-                                         f"{y_tr.nunique()} class(es)"})
+            rows.append(
+                {
+                    **row,
+                    "error": f"unusable training fold: {len(y_tr)} labelled rows, "
+                    f"{y_tr.nunique()} class(es)",
+                }
+            )
             continue
 
         fitted = _new_model(model)
@@ -1667,14 +1648,18 @@ def _walk_forward(
         parts.append(proba)
 
         lab_va = labelled & va
-        m = _oos_metrics(y[lab_va].astype(int).to_numpy(), proba.reindex(X.index[lab_va]).to_numpy())
+        m = _oos_metrics(
+            y[lab_va].astype(int).to_numpy(), proba.reindex(X.index[lab_va]).to_numpy()
+        )
         if fwd is not None:
             # Mean over dates of the cross-sectional rank IC of the score against the forward
             # return, on every scored row (labelled or not).
             panel = pd.DataFrame({"p": proba, "f": fwd.reindex(proba.index)})
-            m["rank_ic"] = panel.groupby(level=0).apply(
-                lambda d: d["p"].corr(d["f"], method="spearman")
-            ).mean()
+            m["rank_ic"] = (
+                panel.groupby(level=0)
+                .apply(lambda d: d["p"].corr(d["f"], method="spearman"))
+                .mean()
+            )
         rows.append({**row, **m})
 
         if importance:
@@ -1706,19 +1691,18 @@ def _walk_forward(
 
 
 def walk_forward_predict(
-    features     : pd.DataFrame,
-    labels       : pd.Series,
-    model,
-    cv           : WalkForwardCV | None = None,
-    feature_cols : Sequence[str] | None = None,
-    forward      : pd.Series | pd.DataFrame | None = None,
-    importance   : bool = False,
-    n_repeats    : int  = 5,
-    max_rows     : int  = 20000,
+    features: pd.DataFrame,
+    labels: pd.Series,
+    model: BaseEstimator | Callable[[], BaseEstimator],
+    cv: WalkForwardCV | None = None,
+    feature_cols: Sequence[str] | None = None,
+    forward: pd.Series | pd.DataFrame | None = None,
+    importance: bool = False,
+    n_repeats: int = 5,
+    max_rows: int = 20000,
     allow_overlap: bool = False,
 ) -> dict:
-    """
-    Fits a fresh model on every fold and scores EVERY row of the validation dates.
+    """Fits a fresh model on every fold and scores EVERY row of the validation dates.
 
     Training uses only labelled rows (the middle of a cross-sectional label is NaN). Scoring
     covers every row with complete features, labelled or not, so the out-of-sample scores form
@@ -1737,8 +1721,9 @@ def walk_forward_predict(
         features (pd.DataFrame): MultiIndex (date, ticker) × features; NaN rows are not scored.
         labels (pd.Series): Labels in {0, 1, NaN} on the same index (rows missing from it count
             as unlabelled).
-        model: An unfitted sklearn-style classifier with ``predict_proba`` (cloned for every
-            fold), or a zero-argument function that returns one.
+        model (BaseEstimator | Callable[[], BaseEstimator]): An unfitted sklearn-style classifier
+            with ``predict_proba`` (cloned for every fold), or a zero-argument callable returning
+            one.
         cv (WalkForwardCV | None, optional): Folds. Defaults to ``WalkForwardCV()``. Use
             ``end=TRAIN_END`` to tune and ``end=VAL_END`` to validate, so the test stays unseen.
         feature_cols (Sequence[str] | None, optional): Subset of feature columns. Defaults to all.
@@ -1747,7 +1732,8 @@ def walk_forward_predict(
             ``factors.forward_returns(returns, h)``). Adds ``rank_ic`` to the fold table.
         importance (bool, optional): Also compute the out-of-sample permutation importance of
             each fold. Defaults to False.
-        n_repeats, max_rows: As in ``oos_permutation_importance``.
+        n_repeats (int, optional): Number of permutation repeats. Defaults to 5.
+        max_rows (int, optional): Maximum rows used for importance. Defaults to 20000.
         allow_overlap (bool, optional): Allow a purge shorter than ``labels.attrs["horizon"]``.
 
     Returns:
@@ -1757,10 +1743,6 @@ def walk_forward_predict(
             not be fitted), ``scores`` (out-of-sample P(label = 1), one per scored row),
             ``importance`` (fold × feature AUC drop, or None) and ``splits`` (the train / val
             dates of every fold).
-
-    Raises:
-        ValueError: If the purge is shorter than the label horizon, the labels are not binary,
-            or no fold fits.
     """
     cv = WalkForwardCV() if cv is None else cv
     _check_purge(cv, labels, allow_overlap)
@@ -1770,8 +1752,7 @@ def walk_forward_predict(
 
 
 def scores_to_panel(scores: pd.Series, like: pd.DataFrame | None = None) -> pd.DataFrame:
-    """
-    (date, ticker) scores -> (dates x tickers) panel.
+    """(date, ticker) scores -> (dates x tickers) panel.
 
     Args:
         scores (pd.Series): ``walk_forward_predict(...)["scores"]``.
@@ -1790,20 +1771,19 @@ def scores_to_panel(scores: pd.Series, like: pd.DataFrame | None = None) -> pd.D
 
 
 def grid_search_wf(
-    model,
-    param_grid   : dict[str, list] | list[dict],
-    features     : pd.DataFrame,
-    labels       : pd.Series,
-    cv           : WalkForwardCV | None = None,
-    metric       : str   = "roc_auc",
-    penalty      : float = 0.5,
-    feature_cols : Sequence[str] | None = None,
-    forward      : pd.Series | pd.DataFrame | None = None,
-    allow_test   : bool = False,
+    model: BaseEstimator | Callable[..., BaseEstimator],
+    param_grid: dict[str, list] | list[dict],
+    features: pd.DataFrame,
+    labels: pd.Series,
+    cv: WalkForwardCV | None = None,
+    metric: str = "roc_auc",
+    penalty: float = 0.5,
+    feature_cols: Sequence[str] | None = None,
+    forward: pd.Series | pd.DataFrame | None = None,
+    allow_test: bool = False,
     allow_overlap: bool = False,
 ) -> pd.DataFrame:
-    """
-    Evaluates every parameter combination on the same walk-forward folds.
+    """Evaluates every parameter combination on the same walk-forward folds.
 
     Ranked by ``mean - penalty * std`` of the metric across folds, which prefers a setting
     that works in every period over one that is brilliant in one fold and poor in the others.
@@ -1811,18 +1791,21 @@ def grid_search_wf(
     rewards luck.
 
     Args:
-        model: ``model(**params)`` returning an unfitted classifier, or an estimator to clone
-            and ``set_params(**params)``.
+        model (BaseEstimator | Callable[..., BaseEstimator]): ``model(**params)`` returning an
+            unfitted classifier, or an estimator to clone and ``set_params(**params)``.
         param_grid (dict[str, list] | list[dict]): ``{"C": [0.1, 1]}`` (every combination) or an
             explicit list of parameter dicts (like ``_PARAM_GRIDS``).
-        features, labels: As in ``walk_forward_predict``.
+        features (pd.DataFrame): MultiIndex (date, ticker) × features.
+        labels (pd.Series): Labels in {0, 1, NaN} on the same index.
         cv (WalkForwardCV | None, optional): Folds. Use ``end=TRAIN_END`` (or ``VAL_END``): the
             search must not look at the test period.
         metric (str, optional): Fold metric to rank on, e.g. "roc_auc" or "rank_ic" (needs
             ``forward``). Defaults to "roc_auc".
         penalty (float, optional): Weight of the across-fold standard deviation. Defaults to 0.5.
-        feature_cols, forward, allow_overlap: As in ``walk_forward_predict``.
-        allow_test (bool, optional): Allow folds that end after ``config.VAL_END``. Defaults to False.
+        feature_cols (Sequence[str] | None, optional): Subset of feature columns. Defaults to all.
+        forward (pd.Series | pd.DataFrame | None, optional): Forward returns for ``rank_ic``.
+        allow_test (bool, optional): Allow folds ending after ``config.VAL_END``. Defaults to False.
+        allow_overlap (bool, optional): Allow purge shorter than label horizon. Defaults to False.
 
     Returns:
         pd.DataFrame: One row per combination, best first: the parameters, ``{metric}_mean``,
@@ -1839,7 +1822,9 @@ def grid_search_wf(
     X, y, fwd, rows_per_date = _prepare(features, labels, feature_cols, forward)
 
     if not allow_test:
-        last_val = max((va[-1] for _, va in cv.split(X.index.get_level_values(0).unique())), default=None)
+        last_val = max(
+            (va[-1] for _, va in cv.split(X.index.get_level_values(0).unique())), default=None
+        )
         if last_val is not None and last_val > pd.Timestamp(VAL_END):
             raise ValueError(
                 f"the folds reach {last_val.date()}, past VAL_END={VAL_END}: a search that scores "
@@ -1848,7 +1833,7 @@ def grid_search_wf(
             )
 
     if isinstance(param_grid, dict):
-        keys   = list(param_grid)
+        keys = list(param_grid)
         combos = [dict(zip(keys, v)) for v in product(*param_grid.values())]
     else:
         combos = [dict(p) for p in param_grid]
@@ -1862,35 +1847,47 @@ def grid_search_wf(
 
     rows = []
     for params in combos:
-        folds = _walk_forward(X, y, fwd, rows_per_date, lambda p=params: build(p), cv, False, 0, 0)["folds"]
+        folds = _walk_forward(X, y, fwd, rows_per_date, lambda p=params: build(p), cv, False, 0, 0)[
+            "folds"
+        ]
         if metric not in folds.columns:
-            raise ValueError(f"metric '{metric}' is not in the fold table {list(folds.columns)}"
-                             + (" (pass forward=... for rank_ic)" if metric == "rank_ic" else ""))
+            raise ValueError(
+                f"metric '{metric}' is not in the fold table {list(folds.columns)}"
+                + (" (pass forward=... for rank_ic)" if metric == "rank_ic" else "")
+            )
         vals = folds[metric].dropna()
-        std  = float(vals.std()) if len(vals) > 1 else 0.0
-        rows.append({**params, f"{metric}_mean": float(vals.mean()) if len(vals) else np.nan,
-                     f"{metric}_std": std, "n_folds": len(vals),
-                     "objective": float(vals.mean()) - penalty * std if len(vals) else np.nan})
+        std = float(vals.std()) if len(vals) > 1 else 0.0
+        rows.append(
+            {
+                **params,
+                f"{metric}_mean": float(vals.mean()) if len(vals) else np.nan,
+                f"{metric}_std": std,
+                "n_folds": len(vals),
+                "objective": float(vals.mean()) - penalty * std if len(vals) else np.nan,
+            }
+        )
 
-    out = (pd.DataFrame(rows).sort_values("objective", ascending=False, na_position="last")
-           .reset_index(drop=True))
+    out = (
+        pd.DataFrame(rows)
+        .sort_values("objective", ascending=False, na_position="last")
+        .reset_index(drop=True)
+    )
     out.attrs["n_configs"] = len(rows)
 
     return out
 
 
 def horizon_scan(
-    features     : pd.DataFrame,
-    returns      : pd.DataFrame,
-    models       : dict[str, BaseEstimator],
-    horizons     : Sequence[int] = (5, DEFAULT_LABEL_HORIZON),
-    label_mode   : str   = "cross_sectional",
+    features: pd.DataFrame,
+    returns: pd.DataFrame,
+    models: dict[str, BaseEstimator],
+    horizons: Sequence[int] = (5, DEFAULT_LABEL_HORIZON),
+    label_mode: str = "cross_sectional",
     label_quantile: float = 0.2,
-    cv           : WalkForwardCV | None = None,
-    feature_cols : Sequence[str] | None = None,
+    cv: WalkForwardCV | None = None,
+    feature_cols: Sequence[str] | None = None,
 ) -> pd.DataFrame:
-    """
-    Out-of-sample AUC and rank IC of every model at every label horizon.
+    """Out-of-sample AUC and rank IC of every model at every label horizon.
 
     The horizon is a modelling choice made before any model is trusted: at 5 days the daily
     noise can swamp the signal entirely (A: AUC 0.50), at 21 it may not. Run this with the
@@ -1924,12 +1921,21 @@ def horizon_scan(
         fwd = forward_returns(returns, h)
 
         for name, model in models.items():
-            folds = walk_forward_predict(features, labels, model, cv_h, feature_cols, forward=fwd)["folds"]
+            folds = walk_forward_predict(features, labels, model, cv_h, feature_cols, forward=fwd)[
+                "folds"
+            ]
             auc = folds["roc_auc"].dropna()
-            rows.append({"horizon": h, "model": name, "n_folds": len(auc),
-                         "auc_mean": auc.mean(), "auc_min": auc.min(),
-                         "rank_ic_mean": folds["rank_ic"].mean(),
-                         "folds_auc_gt_0.5": int((auc > 0.5).sum())})
+            rows.append(
+                {
+                    "horizon": h,
+                    "model": name,
+                    "n_folds": len(auc),
+                    "auc_mean": auc.mean(),
+                    "auc_min": auc.min(),
+                    "rank_ic_mean": folds["rank_ic"].mean(),
+                    "folds_auc_gt_0.5": int((auc > 0.5).sum()),
+                }
+            )
 
     return pd.DataFrame(rows).set_index(["horizon", "model"])
 
@@ -1938,22 +1944,23 @@ def horizon_scan(
 # Convenience: build everything from raw data
 # ═══════════════════════════════════════════════════════════════
 
+
 def build_ml_dataset(
-    prices   : pd.DataFrame,
-    returns  : pd.DataFrame,
-    volume   : pd.DataFrame | None = None,
-    label_mode    : str   = "cross_sectional",
-    label_horizon : int   = DEFAULT_LABEL_HORIZON,
+    prices: pd.DataFrame,
+    returns: pd.DataFrame,
+    volume: pd.DataFrame | None = None,
+    label_mode: str = "cross_sectional",
+    label_horizon: int = DEFAULT_LABEL_HORIZON,
     label_quantile: float = 0.2,
-    scale_window  : int   = 252,
-    clip          : float | None = 5.0,
-    robust        : bool  = True,
+    scale_window: int = 252,
+    clip: float | None = 5.0,
+    robust: bool = True,
     keep_unlabelled: bool = False,
-    extra_factors : bool  = False,
-    sector_map    : dict[str, str] | None = None,
+    extra_factors: bool = False,
+    sector_map: dict[str, str] | None = None,
+    n_jobs: int | None = 1,
 ) -> tuple[pd.DataFrame, pd.Series]:
-    """
-    End-to-end convenience function: prices/returns → (features, labels).
+    """End-to-end convenience function: prices/returns → (features, labels).
 
     Args:
         prices (pd.DataFrame): Adjusted close prices.
@@ -1964,11 +1971,12 @@ def build_ml_dataset(
             ``DEFAULT_LABEL_HORIZON`` (21; it was 5, see the constant).
         label_quantile (float): Tail quantile for cross-sectional labels.
             Defaults to 0.2.
-        scale_window (int): Lookback of the causal scaler. Defaults to 252.
+        scale_window (int): Lookback of the causal scaler
+            (``src.data.preprocessing``, ``shift=True``). Defaults to 252.
         clip (float | None): Feature clip threshold; None disables clipping and
             the ``was_clipped`` column. Defaults to 5.0 (EDA section 8).
-        robust (bool): Median/MAD scaling (True) or mean/std (False). Defaults
-            to True.
+        robust (bool): Median/MAD scaling (``RobustRollingScaler``, True) or
+            mean/std (``RollingScaler``, False). Defaults to True.
         keep_unlabelled (bool): False (default): keep only rows that have a label,
             as before. True: keep every row, with a NaN label where there is none
             (the middle 60% of a cross-sectional label, and the last
@@ -1978,6 +1986,8 @@ def build_ml_dataset(
         extra_factors (bool): Add ``f_lowbeta`` and ``f_size_liq`` (see ``FeatureBuilder``).
         sector_map (dict[str, str] | None): Ticker -> sector; adds the sector-neutral
             factor twins (see ``FeatureBuilder``).
+        n_jobs (int | None): Scaler threads: 1 or None serial (default), -1 every
+            core. Same features either way, only faster.
 
     Returns:
         tuple[pd.DataFrame, pd.Series]: (features, labels), both MultiIndex
@@ -1986,20 +1996,26 @@ def build_ml_dataset(
             rows with NaN labels are dropped; feature NaN from the warm-up period
             are kept (``walk_forward_validate`` and ``ModelTrainer`` ignore those rows).
     """
-    fb = FeatureBuilder(scale_window=scale_window, clip=clip, robust=robust,
-                        extra_factors=extra_factors, sector_map=sector_map)
+    fb = FeatureBuilder(
+        scale_window=scale_window,
+        clip=clip,
+        robust=robust,
+        extra_factors=extra_factors,
+        sector_map=sector_map,
+        n_jobs=n_jobs,
+    )
     lb = LabelBuilder(horizon=label_horizon, mode=label_mode, quantile=label_quantile)
 
     features = fb.build(prices, returns, volume)
-    labels   = lb.build(returns)
+    labels = lb.build(returns)
 
     if keep_unlabelled:
         labels = labels.reindex(features.index)
     else:
         # Align: keep only rows where both feature and label exist
         common_idx = features.index.intersection(labels.dropna().index)
-        features   = features.loc[common_idx]
-        labels     = labels.loc[common_idx]
+        features = features.loc[common_idx]
+        labels = labels.loc[common_idx]
 
     labels.attrs["horizon"] = label_horizon
 

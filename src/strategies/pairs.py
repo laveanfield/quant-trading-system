@@ -1,5 +1,4 @@
-"""
-Pairs trading: cointegration screening and strategy execution.
+"""Pairs trading: cointegration screening and strategy execution.
 
 Pipeline:
     1. ``cointegration_table`` — test EVERY candidate pair (correlation / sector /
@@ -52,27 +51,25 @@ spread will revert to its mean — it is NOT directional in either stock.
 from __future__ import annotations
 
 import warnings
-from dataclasses import dataclass, field
+from dataclasses import dataclass
 from itertools import combinations
-from typing import Iterator
+from typing import Iterable, Iterator
 
 import numpy as np
 import pandas as pd
-from scipy import stats as scipy_stats
 from statsmodels.regression.linear_model import OLS
 from statsmodels.stats.multitest import multipletests
 from statsmodels.tools import add_constant
 from statsmodels.tsa.stattools import adfuller, coint
 
-
 # ═══════════════════════════════════════════════════════════════
 # Data structures
 # ═══════════════════════════════════════════════════════════════
 
+
 @dataclass
 class PairSpec:
-    """
-    Immutable description of a cointegrated pair.
+    """Immutable description of a cointegrated pair.
 
     All parameters are estimated on the training set and then held fixed during
     the trading phase. Using the full-sample estimates during trading would be a
@@ -97,35 +94,38 @@ class PairSpec:
         train_corr (float): Pearson correlation of the log prices over the
             training window.
     """
-    ticker_a      : str
-    ticker_b      : str
-    hedge_ratio   : float
-    spread_mean   : float
-    spread_std    : float
+
+    ticker_a: str
+    ticker_b: str
+    hedge_ratio: float
+    spread_mean: float
+    spread_std: float
     half_life_days: float
-    adf_pvalue    : float
-    coint_pvalue  : float
-    train_corr    : float
+    adf_pvalue: float
+    coint_pvalue: float
+    train_corr: float
 
 
 @dataclass
 class TradeRecord:
     """Single round-trip trade record."""
-    ticker_a    : str
-    ticker_b    : str
-    entry_date  : pd.Timestamp
-    exit_date   : pd.Timestamp | None
-    direction   : str          # "long_spread" or "short_spread"
-    entry_z     : float
-    exit_z      : float | None
-    gross_pnl   : float        # log return of the spread position
-    cost_bps    : float
-    net_pnl     : float        # after costs
+
+    ticker_a: str
+    ticker_b: str
+    entry_date: pd.Timestamp
+    exit_date: pd.Timestamp | None
+    direction: str  # "long_spread" or "short_spread"
+    entry_z: float
+    exit_z: float | None
+    gross_pnl: float  # log return of the spread position
+    cost_bps: float
+    net_pnl: float  # after costs
 
 
 # ═══════════════════════════════════════════════════════════════
 # Spread estimation
 # ═══════════════════════════════════════════════════════════════
+
 
 def estimate_spread(
     prices: pd.DataFrame,
@@ -134,8 +134,7 @@ def estimate_spread(
     end: str | None = None,
     start: str | None = None,
 ) -> tuple[float, pd.Series]:
-    """
-    OLS hedge ratio and spread time series.
+    """OLS hedge ratio and spread time series.
 
     Regresses log(P_a) on log(P_b) to find the hedge ratio h such that:
 
@@ -186,8 +185,7 @@ def estimate_spread(
 
 
 def half_life(spread: pd.Series) -> float:
-    """
-    Ornstein-Uhlenbeck half-life of mean reversion.
+    """Ornstein-Uhlenbeck half-life of mean reversion.
 
     Fits the AR(1) model:
 
@@ -213,8 +211,8 @@ def half_life(spread: pd.Series) -> float:
             not imply monotone mean reversion (κ ≥ 0, or κ ≤ -1 where the
             spread flips sign every day and a half-life is meaningless).
     """
-    clean  = spread.dropna()
-    delta  = clean.diff().dropna()
+    clean = spread.dropna()
+    delta = clean.diff().dropna()
     lagged = clean.shift(1).dropna()
     common = delta.index.intersection(lagged.index)
 
@@ -223,16 +221,17 @@ def half_life(spread: pd.Series) -> float:
 
     with warnings.catch_warnings():
         warnings.simplefilter("ignore")
-        kappa = OLS(y, X).fit().params[1]   # coefficient on lagged spread
+        kappa = OLS(y, X).fit().params[1]  # coefficient on lagged spread
 
     if not (-1.0 < kappa < 0.0):
-        return np.nan    # not mean-reverting (or oscillating)
+        return np.nan  # not mean-reverting (or oscillating)
     return float(-np.log(2) / np.log1p(kappa))
 
 
 # ═══════════════════════════════════════════════════════════════
 # Screening
 # ═══════════════════════════════════════════════════════════════
+
 
 def _candidate_pairs(
     tickers: list[str],
@@ -243,8 +242,7 @@ def _candidate_pairs(
     cluster_map: dict | None = None,
     same_cluster_only: bool = False,
 ) -> Iterator[tuple[str, str]]:
-    """
-    Yields (a, b) pairs that pass the correlation pre-filter.
+    """Yields (a, b) pairs that pass the correlation pre-filter.
 
     Two complementary grouping filters are available and can be combined:
 
@@ -270,12 +268,20 @@ def _candidate_pairs(
     unmapped tickers do NOT count as "the same group").
 
     Args:
+        tickers (list[str]): Candidate tickers to form pairs from.
+        returns (pd.DataFrame): Log returns panel for correlation filtering.
+        min_corr (float): Minimum return correlation threshold.
+        sector_map (dict | None): Mapping of ticker to GICS sector.
+        same_sector_only (bool): If True, restrict to pairs in the same sector.
         cluster_map (dict | None): ticker → cluster label (int or str).
             Obtain from ``diagnostics.correlation_linkage`` results.
             Defaults to None.
         same_cluster_only (bool): If True, only pairs in the same empirical
             cluster are considered; requires ``cluster_map``
             (``screen_pairs`` raises if it is missing). Defaults to False.
+
+    Yields:
+        tuple[str, str]: Candidate ticker pair ``(a, b)`` passing all filters.
     """
     corr = returns.corr()
     for a, b in combinations(tickers, 2):
@@ -305,8 +311,7 @@ def cointegration_table(
     train_start: str | None = None,
     min_obs: int = 252,
 ) -> pd.DataFrame:
-    """
-    Runs the cointegration tests on EVERY candidate pair and keeps all the statistics.
+    """Runs the cointegration tests on EVERY candidate pair and keeps all the statistics.
 
     A candidate is a pair that passes the cheap pre-filter: daily-return correlation
     at least ``min_corr`` and, if asked, same sector / same empirical cluster (see
@@ -358,7 +363,7 @@ def cointegration_table(
     if same_sector_only and not sector_map:
         raise ValueError("same_sector_only=True requires a non-empty sector_map")
 
-    end_ts   = pd.Timestamp(train_end)
+    end_ts = pd.Timestamp(train_end)
     start_ts = pd.Timestamp(train_start) if train_start is not None else None
 
     def in_window(df: pd.DataFrame) -> pd.DataFrame:
@@ -367,19 +372,23 @@ def cointegration_table(
             keep = keep & (df.index >= start_ts)
         return df[keep].dropna(how="all")
 
-    train_prices  = in_window(prices)
+    train_prices = in_window(prices)
     train_returns = in_window(returns)
-    tickers       = [t for t in prices.columns if t in train_prices.columns]
-    ret_corr      = train_returns.corr()
+    tickers = [t for t in prices.columns if t in train_prices.columns]
+    ret_corr = train_returns.corr()
 
     rows = []
     with warnings.catch_warnings():
         warnings.simplefilter("ignore")
 
         for a, b in _candidate_pairs(
-            tickers, train_returns, min_corr,
-            sector_map, same_sector_only,
-            cluster_map, same_cluster_only,
+            tickers,
+            train_returns,
+            min_corr,
+            sector_map,
+            same_sector_only,
+            cluster_map,
+            same_cluster_only,
         ):
             pa = np.log(train_prices[a].dropna())
             pb = np.log(train_prices[b].dropna())
@@ -403,22 +412,35 @@ def cointegration_table(
             except Exception:
                 adf_p = np.nan
 
-            rows.append({
-                "ticker_a"   : a,
-                "ticker_b"   : b,
-                "ret_corr"   : float(ret_corr.loc[a, b]),
-                "price_corr" : float(np.corrcoef(pa_train, pb_train)[0, 1]),
-                "n_obs"      : len(common_idx),
-                "coint_p"    : coint_p,
-                "hedge_ratio": hedge,
-                "spread_mean": float(s_train.mean()),
-                "spread_std" : float(s_train.std(ddof=1)),
-                "adf_p"      : adf_p,
-                "half_life"  : half_life(s_train),
-            })
+            rows.append(
+                {
+                    "ticker_a": a,
+                    "ticker_b": b,
+                    "ret_corr": float(ret_corr.loc[a, b]),
+                    "price_corr": float(np.corrcoef(pa_train, pb_train)[0, 1]),
+                    "n_obs": len(common_idx),
+                    "coint_p": coint_p,
+                    "hedge_ratio": hedge,
+                    "spread_mean": float(s_train.mean()),
+                    "spread_std": float(s_train.std(ddof=1)),
+                    "adf_p": adf_p,
+                    "half_life": half_life(s_train),
+                }
+            )
 
-    columns = ["ticker_a", "ticker_b", "ret_corr", "price_corr", "n_obs", "coint_p",
-               "hedge_ratio", "spread_mean", "spread_std", "adf_p", "half_life"]
+    columns = [
+        "ticker_a",
+        "ticker_b",
+        "ret_corr",
+        "price_corr",
+        "n_obs",
+        "coint_p",
+        "hedge_ratio",
+        "spread_mean",
+        "spread_std",
+        "adf_p",
+        "half_life",
+    ]
     return pd.DataFrame(rows, columns=columns)
 
 
@@ -431,8 +453,7 @@ def select_pairs(
     max_half_life: float = 120.0,
     min_hedge_ratio: float | None = 0.2,
 ) -> pd.DataFrame:
-    """
-    Applies the selection rules to a ``cointegration_table`` and records every step.
+    """Applies the selection rules to a ``cointegration_table`` and records every step.
 
     Why the correction: testing 190 pairs at 5% produces about 9 "cointegrated" pairs
     by chance alone, and nothing in a single p-value tells them apart from the real
@@ -475,20 +496,26 @@ def select_pairs(
 
     out["p_adj"] = multipletests(out["coint_p"].to_numpy(), method="fdr_bh")[1]
 
-    out["pass_coint"]     = out["coint_p"] <= coint_pvalue_threshold
-    out["pass_fdr"]       = (out["p_adj"] <= fdr) if fdr is not None else True
-    out["pass_adf"]       = out["adf_p"] <= adf_pvalue_threshold
+    out["pass_coint"] = out["coint_p"] <= coint_pvalue_threshold
+    out["pass_fdr"] = (out["p_adj"] <= fdr) if fdr is not None else True
+    out["pass_adf"] = out["adf_p"] <= adf_pvalue_threshold
     out["pass_half_life"] = out["half_life"].between(min_half_life, max_half_life)
-    out["pass_hedge"]     = (out["hedge_ratio"] >= min_hedge_ratio) if min_hedge_ratio is not None else True
-    out["selected"]       = (out["pass_coint"] & out["pass_fdr"] & out["pass_adf"]
-                             & out["pass_half_life"] & out["pass_hedge"])
+    out["pass_hedge"] = (
+        (out["hedge_ratio"] >= min_hedge_ratio) if min_hedge_ratio is not None else True
+    )
+    out["selected"] = (
+        out["pass_coint"]
+        & out["pass_fdr"]
+        & out["pass_adf"]
+        & out["pass_half_life"]
+        & out["pass_hedge"]
+    )
 
     return out.sort_values(["coint_p", "adf_p"], kind="stable").reset_index(drop=True)
 
 
 def specs_from_table(selected: pd.DataFrame, max_pairs: int | None = None) -> list[PairSpec]:
-    """
-    PairSpecs from the rows of a ``select_pairs`` table, in the order given.
+    """PairSpecs from the rows of a ``select_pairs`` table, in the order given.
 
     Pass the rows you want to trade: ``table[table["selected"]]``, or any other subset (the
     list a notebook builds with raw p-values, say). The ``pass_*`` flags are not looked at.
@@ -505,21 +532,21 @@ def specs_from_table(selected: pd.DataFrame, max_pairs: int | None = None) -> li
     rows = selected if max_pairs is None else selected.head(max_pairs)
     return [
         PairSpec(
-            ticker_a       = r.ticker_a,
-            ticker_b       = r.ticker_b,
-            hedge_ratio    = r.hedge_ratio,
-            spread_mean    = r.spread_mean,
-            spread_std     = r.spread_std,
-            half_life_days = r.half_life,
-            adf_pvalue     = r.adf_p,
-            coint_pvalue   = r.coint_p,
-            train_corr     = r.price_corr,
+            ticker_a=r.ticker_a,
+            ticker_b=r.ticker_b,
+            hedge_ratio=r.hedge_ratio,
+            spread_mean=r.spread_mean,
+            spread_std=r.spread_std,
+            half_life_days=r.half_life,
+            adf_pvalue=r.adf_p,
+            coint_pvalue=r.coint_p,
+            train_corr=r.price_corr,
         )
         for r in rows.itertuples()
     ]
 
 
-_specs_from_table = specs_from_table      # the name this function had before it became public
+_specs_from_table = specs_from_table  # the name this function had before it became public
 
 
 def screen_pairs(
@@ -540,8 +567,7 @@ def screen_pairs(
     min_hedge_ratio: float | None = 0.2,
     train_start: str | None = None,
 ) -> list[PairSpec]:
-    """
-    Screens all candidate pairs for cointegration on the training window.
+    """Screens all candidate pairs for cointegration on the training window.
 
     Five-stage filter (``cointegration_table`` runs the tests, ``select_pairs`` applies
     the rules):
@@ -619,21 +645,26 @@ def screen_pairs(
     Returns:
         list[PairSpec]: Surviving pairs sorted by Engle-Granger p-value
             ascending.
-
-    Raises:
-        ValueError: If ``same_cluster_only`` is True without ``cluster_map``,
-            or ``same_sector_only`` is True without ``sector_map``. Silently
-            ignoring the filter would return a different search than the one
-            asked for.
     """
     table = cointegration_table(
-        prices, returns, train_end, min_corr,
-        sector_map, same_sector_only, cluster_map, same_cluster_only,
+        prices,
+        returns,
+        train_end,
+        min_corr,
+        sector_map,
+        same_sector_only,
+        cluster_map,
+        same_cluster_only,
         train_start=train_start,
     )
     chosen = select_pairs(
-        table, fdr, coint_pvalue_threshold, adf_pvalue_threshold,
-        min_half_life, max_half_life, min_hedge_ratio,
+        table,
+        fdr,
+        coint_pvalue_threshold,
+        adf_pvalue_threshold,
+        min_half_life,
+        max_half_life,
+        min_hedge_ratio,
     )
 
     return specs_from_table(chosen[chosen["selected"]], max_pairs)
@@ -643,9 +674,9 @@ def screen_pairs(
 # Strategy & backtest
 # ═══════════════════════════════════════════════════════════════
 
+
 class PairsStrategy:
-    """
-    Z-score-based entry/exit signal generator for a single pair.
+    """Z-score-based entry/exit signal generator for a single pair.
 
     By default the spread z-score is computed using the in-training mean and
     std from the ``PairSpec`` — these are fixed and never updated. This is a
@@ -674,29 +705,33 @@ class PairsStrategy:
     would be re-entered on the same bar (z is still beyond entry_z), so neither
     exit would ever take effect.
 
-    Attributes:
+    Args:
         spec (PairSpec): In-training pair parameters.
-        entry_z (float): Z-score threshold to open a position.
-        exit_z (float): Z-score threshold to close a profitable position.
-        stop_z (float): Z-score threshold for stop-loss.
-        max_holding (int): Maximum days to hold an open position.
-        lag (int): Rows between the bar a signal is computed on and the bar its
+        entry_z (float, optional): Z-score threshold to open a position. Defaults to 2.0.
+        exit_z (float, optional): Z-score threshold to close a profitable position. Defaults to 0.5.
+        stop_z (float, optional): Z-score threshold for stop-loss. Defaults to 3.5.
+        max_holding (int, optional): Maximum days to hold an open position. Defaults to 63.
+        lag (int, optional): Rows between the bar a signal is computed on and the bar its
             position earns. 1 (default) means execution at the close of the
             signal day; 2 means execution at the next close, the conservative
-            choice because the z-score is built from the same close.
-        z_window (int | None): Rolling baseline length in bars, or None for the
-            frozen in-training mean/std (default).
+            choice because the z-score is built from the same close. Defaults to 1.
+        z_window (int | None, optional): Rolling baseline length in bars, or None for the
+            frozen in-training mean/std. Defaults to None.
+
+    Raises:
+        ValueError: If thresholds do not satisfy ``0 <= exit_z < entry_z < stop_z``,
+            ``lag < 1``, or ``z_window < 5``.
     """
 
     def __init__(
         self,
-        spec      : PairSpec,
-        entry_z   : float = 2.0,
-        exit_z    : float = 0.5,
-        stop_z    : float = 3.5,
-        max_holding: int  = 63,
-        lag       : int   = 1,
-        z_window  : int | None = None,
+        spec: PairSpec,
+        entry_z: float = 2.0,
+        exit_z: float = 0.5,
+        stop_z: float = 3.5,
+        max_holding: int = 63,
+        lag: int = 1,
+        z_window: int | None = None,
     ):
         if not (0 <= exit_z < entry_z < stop_z):
             raise ValueError("need 0 <= exit_z < entry_z < stop_z")
@@ -704,17 +739,16 @@ class PairsStrategy:
             raise ValueError("lag must be >= 1 (a signal cannot earn the return of its own bar)")
         if z_window is not None and z_window < 5:
             raise ValueError("z_window must be at least 5 bars (or None for the frozen baseline)")
-        self.spec        = spec
-        self.entry_z     = entry_z
-        self.exit_z      = exit_z
-        self.stop_z      = stop_z
+        self.spec = spec
+        self.entry_z = entry_z
+        self.exit_z = exit_z
+        self.stop_z = stop_z
         self.max_holding = max_holding
-        self.lag         = lag
-        self.z_window    = z_window
+        self.lag = lag
+        self.z_window = z_window
 
     def z_score(self, spread: pd.Series) -> pd.Series:
-        """
-        Standardises the spread.
+        """Standardises the spread.
 
         Frozen baseline (``z_window`` None): the in-training mean and std of the
         ``PairSpec``. Rolling baseline: mean and std of the previous ``z_window`` bars,
@@ -727,8 +761,7 @@ class PairsStrategy:
         return (spread - base.mean()) / base.std()
 
     def positions_from_z(self, z: pd.Series) -> pd.Series:
-        """
-        The entry/exit state machine on a z-score series: +1, -1 or 0.
+        """The entry/exit state machine on a z-score series: +1, -1 or 0.
 
         The position at row ``t`` is DECIDED with ``z_t``, at the close of ``t``, and is
         not shifted: see ``signals`` for the version that already carries the execution
@@ -741,11 +774,11 @@ class PairsStrategy:
         Returns:
             pd.Series: Position decided at each close.
         """
-        values       = z.to_numpy(dtype=float)
-        pos          = np.zeros(len(values))
-        state        = 0        # current position
+        values = z.to_numpy(dtype=float)
+        pos = np.zeros(len(values))
+        state = 0  # current position
         holding_days = 0
-        cooling      = False    # True after a forced exit, until |z| is back inside the entry band
+        cooling = False  # True after a forced exit, until |z| is back inside the entry band
 
         for i, zi in enumerate(values):
             if np.isnan(zi):
@@ -755,14 +788,17 @@ class PairsStrategy:
             # Close conditions
             if state != 0:
                 holding_days += 1
-                mean_rev = (state == 1 and zi >= -self.exit_z) or \
-                           (state == -1 and zi <= self.exit_z)
-                stop     = abs(zi) >= self.stop_z
-                timeout  = holding_days >= self.max_holding
+                mean_rev = (state == 1 and zi >= -self.exit_z) or (
+                    state == -1 and zi <= self.exit_z
+                )
+                stop = abs(zi) >= self.stop_z
+                timeout = holding_days >= self.max_holding
 
                 if mean_rev or stop or timeout:
-                    cooling      = cooling or (not mean_rev)   # stop or time-out: do not re-enter straight away
-                    state        = 0
+                    cooling = cooling or (
+                        not mean_rev
+                    )  # stop or time-out: do not re-enter straight away
+                    state = 0
                     holding_days = 0
 
             if cooling and abs(zi) < self.entry_z:
@@ -771,10 +807,10 @@ class PairsStrategy:
             # Entry conditions (only when flat, not cooling, and not already beyond the stop level)
             if state == 0 and not cooling and abs(zi) < self.stop_z:
                 if zi < -self.entry_z:
-                    state        = 1    # long spread
+                    state = 1  # long spread
                     holding_days = 0
                 elif zi > self.entry_z:
-                    state        = -1   # short spread
+                    state = -1  # short spread
                     holding_days = 0
 
             pos[i] = state
@@ -782,8 +818,7 @@ class PairsStrategy:
         return pd.Series(pos, index=z.index, dtype=float)
 
     def raw_positions(self, spread: pd.Series) -> pd.Series:
-        """
-        Position decided at the close of each bar, BEFORE the execution lag.
+        """Position decided at the close of each bar, BEFORE the execution lag.
 
         This is the convention of ``signal_eval``, whose ``portfolio_returns`` applies the
         one-day delay itself: feed it these positions (through ``pair_weights``), not
@@ -798,8 +833,7 @@ class PairsStrategy:
         return self.positions_from_z(self.z_score(spread))
 
     def signals(self, spread: pd.Series) -> pd.Series:
-        """
-        Generates daily position signals: +1, -1, or 0.
+        """Generates daily position signals: +1, -1, or 0.
 
         The signal decided at the close of bar t is held during bar t + ``lag``
         (see the ``lag`` attribute): the output is already shifted, so it can be
@@ -815,15 +849,14 @@ class PairsStrategy:
 
 
 def backtest_pair(
-    prices     : pd.DataFrame,
-    spec       : PairSpec,
-    strategy   : PairsStrategy,
-    start      : str,
-    end        : str,
-    cost_bps   : float = 5.0,
+    prices: pd.DataFrame,
+    spec: PairSpec,
+    strategy: PairsStrategy,
+    start: str,
+    end: str,
+    cost_bps: float = 5.0,
 ) -> dict:
-    """
-    Simulates the P&L of one pair from ``start`` to ``end``.
+    """Simulates the P&L of one pair from ``start`` to ``end``.
 
     The spread and z-score are computed using the fixed ``spec`` parameters
     (in-training hedge ratio, mean, std; or the rolling baseline of the strategy if
@@ -858,9 +891,9 @@ def backtest_pair(
             open on the last bar), ``win_rate``, ``avg_holding_days``,
             ``gross_sharpe`` (before costs) and ``cost_bps``.
     """
-    mask  = (prices.index >= pd.Timestamp(start)) & (prices.index <= pd.Timestamp(end))
-    p_a   = np.log(prices.loc[mask, spec.ticker_a].dropna())
-    p_b   = np.log(prices.loc[mask, spec.ticker_b].dropna())
+    mask = (prices.index >= pd.Timestamp(start)) & (prices.index <= pd.Timestamp(end))
+    p_a = np.log(prices.loc[mask, spec.ticker_a].dropna())
+    p_b = np.log(prices.loc[mask, spec.ticker_b].dropna())
     common = p_a.index.intersection(p_b.index)
 
     spread = p_a.loc[common] - spec.hedge_ratio * p_b.loc[common]
@@ -870,55 +903,56 @@ def backtest_pair(
         # A rolling baseline needs the bars before ``start``; the state machine itself
         # still starts flat at ``start``, so no position is carried in from before it.
         hist = prices.loc[prices.index <= pd.Timestamp(end)]
-        z    = strategy.z_score(np.log(hist[spec.ticker_a]) - spec.hedge_ratio * np.log(hist[spec.ticker_b]))
-        pos  = strategy.positions_from_z(z.reindex(common)).shift(strategy.lag).fillna(0)
+        z = strategy.z_score(
+            np.log(hist[spec.ticker_a]) - spec.hedge_ratio * np.log(hist[spec.ticker_b])
+        )
+        pos = strategy.positions_from_z(z.reindex(common)).shift(strategy.lag).fillna(0)
 
-    r_a    = p_a.loc[common].diff()
-    r_b    = p_b.loc[common].diff()
+    r_a = p_a.loc[common].diff()
+    r_b = p_b.loc[common].diff()
     spread_return = pos * (r_a - spec.hedge_ratio * r_b)
 
-    # Transaction cost: proportional to the position traded (1 unit per entry or exit, 2 for a flip),
+    # Transaction cost: proportional to position traded (1 unit per entry/exit, 2 for a flip),
     # on both legs: 1 unit of a plus |hedge| units of b, each leg-event paying cost_bps / 2.
     units_traded = pos.diff().abs().fillna(0)
     cost_per_day = units_traded * (cost_bps / 10_000) * (1 + abs(spec.hedge_ratio)) / 2
 
     gross_pnl = spread_return.fillna(0)
-    net_pnl   = gross_pnl - cost_per_day
+    net_pnl = gross_pnl - cost_per_day
 
-    cum     = net_pnl.cumsum()
-    cum_arr = np.exp(np.concatenate([[0.0], cum.to_numpy()]))     # equity starts at 1.0
+    cum = net_pnl.cumsum()
+    cum_arr = np.exp(np.concatenate([[0.0], cum.to_numpy()]))  # equity starts at 1.0
 
     running_max = np.maximum.accumulate(cum_arr)
-    dd_arr      = (cum_arr - running_max) / running_max
-    mdd         = float(dd_arr.min())
+    dd_arr = (cum_arr - running_max) / running_max
+    mdd = float(dd_arr.min())
 
     # Trade statistics
-    trades       = _extract_trades(pos, net_pnl)
-    n_trades     = len(trades)
-    win_rate     = float(np.mean([t["pnl"] > 0 for t in trades])) if trades else np.nan
-    avg_hold     = float(np.mean([t["days"] for t in trades])) if trades else np.nan
+    trades = _extract_trades(pos, net_pnl)
+    n_trades = len(trades)
+    win_rate = float(np.mean([t["pnl"] > 0 for t in trades])) if trades else np.nan
+    avg_hold = float(np.mean([t["days"] for t in trades])) if trades else np.nan
 
     vol = net_pnl.std(ddof=1) * np.sqrt(252)
-    sr  = net_pnl.mean() * 252 / vol if vol > 0 else np.nan
+    sr = net_pnl.mean() * 252 / vol if vol > 0 else np.nan
     gvol = gross_pnl.std(ddof=1) * np.sqrt(252)
-    gsr  = gross_pnl.mean() * 252 / gvol if gvol > 0 else np.nan
+    gsr = gross_pnl.mean() * 252 / gvol if gvol > 0 else np.nan
 
     return {
-        "pnl"             : net_pnl,
-        "cumulative_pnl"  : cum,
-        "sharpe"          : sr,
-        "gross_sharpe"    : gsr,
-        "max_drawdown"    : mdd,
-        "n_trades"        : n_trades,
-        "win_rate"        : win_rate,
+        "pnl": net_pnl,
+        "cumulative_pnl": cum,
+        "sharpe": sr,
+        "gross_sharpe": gsr,
+        "max_drawdown": mdd,
+        "n_trades": n_trades,
+        "win_rate": win_rate,
         "avg_holding_days": avg_hold,
-        "cost_bps"        : cost_bps,
+        "cost_bps": cost_bps,
     }
 
 
 def _extract_trades(pos: pd.Series, net_pnl: pd.Series) -> list[dict]:
-    """
-    Extracts round-trip trade records from a position series.
+    """Extracts round-trip trade records from a position series.
 
     A trade's P&L is net of costs: the entry cost sits on the first bar of the
     trade, and the exit cost on the bar the position returns to zero, which is
@@ -927,31 +961,35 @@ def _extract_trades(pos: pd.Series, net_pnl: pd.Series) -> list[dict]:
     there at the last mark.
     """
     trades = []
-    in_trade  = False
+    in_trade = False
     start_idx = None
     direction = 0
     n = len(pos)
 
     def record(first: int, last: int, include_next: bool) -> None:
         stop = last + 2 if include_next and last + 1 < n else last + 1
-        trades.append({
-            "entry" : pos.index[first],
-            "exit"  : pos.index[last],
-            "days"  : last - first + 1,
-            "dir"   : direction,
-            "pnl"   : net_pnl.iloc[first:stop].sum(),
-        })
+        trades.append(
+            {
+                "entry": pos.index[first],
+                "exit": pos.index[last],
+                "days": last - first + 1,
+                "dir": direction,
+                "pnl": net_pnl.iloc[first:stop].sum(),
+            }
+        )
 
     for i, p in enumerate(pos.to_numpy()):
         if not in_trade and p != 0:
-            in_trade  = True
+            in_trade = True
             start_idx = i
             direction = p
         elif in_trade and (p == 0 or p != direction):
-            record(start_idx, i - 1, include_next=(p == 0))     # p == 0: bar i holds only the exit cost
+            record(
+                start_idx, i - 1, include_next=(p == 0)
+            )  # p == 0: bar i holds only the exit cost
             in_trade = False
             if p != 0:
-                in_trade  = True
+                in_trade = True
                 start_idx = i
                 direction = p
 
@@ -965,20 +1003,20 @@ def _extract_trades(pos: pd.Series, net_pnl: pd.Series) -> list[dict]:
 # Portfolio-level aggregation
 # ═══════════════════════════════════════════════════════════════
 
+
 def pairs_summary(
-    prices    : pd.DataFrame,
-    pairs     : list[PairSpec],
-    start     : str,
-    end       : str,
-    entry_z   : float = 2.0,
-    exit_z    : float = 0.5,
-    stop_z    : float = 3.5,
-    cost_bps  : float = 5.0,
-    max_holding: int  = 63,
-    lag       : int   = 1,
+    prices: pd.DataFrame,
+    pairs: list[PairSpec],
+    start: str,
+    end: str,
+    entry_z: float = 2.0,
+    exit_z: float = 0.5,
+    stop_z: float = 3.5,
+    cost_bps: float = 5.0,
+    max_holding: int = 63,
+    lag: int = 1,
 ) -> pd.DataFrame:
-    """
-    Runs the backtest for every pair and returns a summary DataFrame.
+    """Runs the backtest for every pair and returns a summary DataFrame.
 
     Each pair is backtested independently (``backtest_pair``). Combining the
     pairs into a portfolio is left to the caller: take the ``pnl`` Series that
@@ -1005,30 +1043,33 @@ def pairs_summary(
     """
     rows = []
     for spec in pairs:
-        strat = PairsStrategy(spec, entry_z=entry_z, exit_z=exit_z, stop_z=stop_z,
-                              max_holding=max_holding, lag=lag)
+        strat = PairsStrategy(
+            spec, entry_z=entry_z, exit_z=exit_z, stop_z=stop_z, max_holding=max_holding, lag=lag
+        )
         try:
             result = backtest_pair(prices, spec, strat, start, end, cost_bps=cost_bps)
         except Exception as exc:
             rows.append({"pair": f"{spec.ticker_a}/{spec.ticker_b}", "error": str(exc)})
             continue
 
-        rows.append({
-            "pair"           : f"{spec.ticker_a}/{spec.ticker_b}",
-            "ticker_a"       : spec.ticker_a,
-            "ticker_b"       : spec.ticker_b,
-            "sharpe"         : result["sharpe"],
-            "gross_sharpe"   : result["gross_sharpe"],
-            "max_drawdown"   : result["max_drawdown"],
-            "n_trades"       : result["n_trades"],
-            "win_rate"       : result["win_rate"],
-            "avg_holding"    : result["avg_holding_days"],
-            "half_life_days" : spec.half_life_days,
-            "adf_pvalue"     : spec.adf_pvalue,
-            "coint_pvalue"   : spec.coint_pvalue,
-            "train_corr"     : spec.train_corr,
-            "hedge_ratio"    : spec.hedge_ratio,
-        })
+        rows.append(
+            {
+                "pair": f"{spec.ticker_a}/{spec.ticker_b}",
+                "ticker_a": spec.ticker_a,
+                "ticker_b": spec.ticker_b,
+                "sharpe": result["sharpe"],
+                "gross_sharpe": result["gross_sharpe"],
+                "max_drawdown": result["max_drawdown"],
+                "n_trades": result["n_trades"],
+                "win_rate": result["win_rate"],
+                "avg_holding": result["avg_holding_days"],
+                "half_life_days": spec.half_life_days,
+                "adf_pvalue": spec.adf_pvalue,
+                "coint_pvalue": spec.coint_pvalue,
+                "train_corr": spec.train_corr,
+                "hedge_ratio": spec.hedge_ratio,
+            }
+        )
 
     df = pd.DataFrame(rows)
     if df.empty:
@@ -1041,14 +1082,14 @@ def pairs_summary(
 # Out-of-sample stability
 # ═══════════════════════════════════════════════════════════════
 
+
 def stability_check(
     prices: pd.DataFrame,
     pairs: list[PairSpec],
     start: str,
     end: str | None = None,
 ) -> pd.DataFrame:
-    """
-    Does each selected pair still mean-revert out of sample, with the hedge ratio frozen?
+    """Does each selected pair still mean-revert out of sample, with the hedge ratio frozen?
 
     Selection on the training window is a necessary condition only. This looks at a later
     window (validation, say) from three angles:
@@ -1078,7 +1119,7 @@ def stability_check(
         pd.DataFrame: One row per pair (index ``"A/B"``) with the columns above and
             ``n_obs``. Statistics that cannot be computed are NaN.
     """
-    window = prices.loc[pd.Timestamp(start):(pd.Timestamp(end) if end is not None else None)]
+    window = prices.loc[pd.Timestamp(start) : (pd.Timestamp(end) if end is not None else None)]
 
     rows = {}
     for spec in pairs:
@@ -1087,19 +1128,27 @@ def stability_check(
         idx = la.index.intersection(lb.index)
         spread = la.loc[idx] - spec.hedge_ratio * lb.loc[idx]
 
-        row = {"n_obs": len(idx), "adf_p_frozen": np.nan, "coint_p_refit": np.nan,
-               "half_life_oos": np.nan, "drift_z": np.nan, "std_ratio": np.nan}
+        row = {
+            "n_obs": len(idx),
+            "adf_p_frozen": np.nan,
+            "coint_p_refit": np.nan,
+            "half_life_oos": np.nan,
+            "drift_z": np.nan,
+            "std_ratio": np.nan,
+        }
         with warnings.catch_warnings():
             warnings.simplefilter("ignore")
             if len(idx) >= 60:
                 try:
                     row["adf_p_frozen"] = float(adfuller(spread.to_numpy(), autolag="AIC")[1])
-                    row["coint_p_refit"] = float(coint(la.loc[idx].to_numpy(), lb.loc[idx].to_numpy())[1])
+                    row["coint_p_refit"] = float(
+                        coint(la.loc[idx].to_numpy(), lb.loc[idx].to_numpy())[1]
+                    )
                 except Exception:
                     pass
                 row["half_life_oos"] = half_life(spread)
-                row["drift_z"]       = float((spread.mean() - spec.spread_mean) / spec.spread_std)
-                row["std_ratio"]     = float(spread.std(ddof=1) / spec.spread_std)
+                row["drift_z"] = float((spread.mean() - spec.spread_mean) / spec.spread_std)
+                row["std_ratio"] = float(spread.std(ddof=1) / spec.spread_std)
         rows[f"{spec.ticker_a}/{spec.ticker_b}"] = row
 
     return pd.DataFrame.from_dict(rows, orient="index")
@@ -1109,13 +1158,13 @@ def stability_check(
 # Portfolio of pairs
 # ═══════════════════════════════════════════════════════════════
 
+
 def pair_weights(
     positions: pd.Series,
     spec: PairSpec,
-    columns,
+    columns: Iterable[str],
 ) -> pd.DataFrame:
-    """
-    Per-ticker weights of one pair: ``w_a = pos / (1 + |h|)``, ``w_b = -pos * h / (1 + |h|)``.
+    """Per-ticker weights of one pair: ``w_a = pos / (1 + |h|)``, ``w_b = -pos * h / (1 + |h|)``.
 
     Gross exposure is 1 while the pair is open. The leg ratio ``h`` hedges the pair in
     log-price terms (it is dollar-neutral only when ``h = 1``). All other tickers get 0,
@@ -1153,8 +1202,7 @@ def pairs_portfolio(
     hold_mult: float | None = None,
     min_window: int = 20,
 ) -> dict:
-    """
-    Trades every pair with ``PairsStrategy`` and combines them into ONE weight panel.
+    """Trades every pair with ``PairsStrategy`` and combines them into ONE weight panel.
 
     This is the bridge to ``signal_eval``: the panel is on the same footing as a factor
     or an ML signal, so Sharpe (with its interval), beta, alpha and costs are measured by
@@ -1186,7 +1234,9 @@ def pairs_portfolio(
         start (str | None, optional): First bar that may hold a position. Defaults to
             the first row.
         end (str | None, optional): Last bar. Defaults to the last row.
-        entry_z, exit_z, stop_z (float, optional): z-score thresholds. Default 2.0 / 0.5 / 3.5.
+        entry_z (float, optional): Z-score threshold to enter a trade. Defaults to 2.0.
+        exit_z (float, optional): Z-score threshold to exit on mean reversion. Defaults to 0.5.
+        stop_z (float, optional): Z-score threshold for stop-loss. Defaults to 3.5.
         max_holding (int, optional): Time-out in bars. Defaults to 63.
         lag (int, optional): Execution lag in bars (see ``PairsStrategy``). Defaults to 1.
         window_mult (float | None, optional): If set, use a rolling z-score with window
@@ -1203,25 +1253,29 @@ def pairs_portfolio(
             ``zscores`` (per pair), ``pair_weights`` (dict "A/B" -> weight panel) and
             ``specs``.
     """
-    idx      = prices.index
-    end_ts   = pd.Timestamp(end) if end is not None else idx[-1]
+    idx = prices.index
+    end_ts = pd.Timestamp(end) if end is not None else idx[-1]
     start_ts = pd.Timestamp(start) if start is not None else idx[0]
-    hist     = prices.loc[idx <= end_ts]
+    hist = prices.loc[idx <= end_ts]
     log_hist = np.log(hist)
 
     positions, zscores, per_pair = {}, {}, {}
     for spec in pairs:
         hl = spec.half_life_days if np.isfinite(spec.half_life_days) else None
-        z_window = max(min_window, int(round(window_mult * hl))) if window_mult and hl else (min_window if window_mult else None)
-        hold     = max(1, int(round(hold_mult * hl))) if hold_mult and hl else max_holding
+        z_window = (
+            max(min_window, int(round(window_mult * hl)))
+            if window_mult and hl
+            else (min_window if window_mult else None)
+        )
+        hold = max(1, int(round(hold_mult * hl))) if hold_mult and hl else max_holding
 
-        strat  = PairsStrategy(spec, entry_z, exit_z, stop_z, hold, lag, z_window)
+        strat = PairsStrategy(spec, entry_z, exit_z, stop_z, hold, lag, z_window)
         spread = log_hist[spec.ticker_a] - spec.hedge_ratio * log_hist[spec.ticker_b]
-        z_all  = strat.z_score(spread)
-        z      = z_all[z_all.index >= start_ts]
+        z_all = strat.z_score(spread)
+        z = z_all[z_all.index >= start_ts]
 
-        raw    = strat.positions_from_z(z)                       # decided at each close, flat at `start`
-        target = raw.shift(lag - 1).fillna(0.0)                  # signal_eval adds the last day of delay
+        raw = strat.positions_from_z(z)  # decided at each close, flat at `start`
+        target = raw.shift(lag - 1).fillna(0.0)  # signal_eval adds the last day of delay
 
         name = f"{spec.ticker_a}/{spec.ticker_b}"
         positions[name], zscores[name] = raw, z
@@ -1234,17 +1288,18 @@ def pairs_portfolio(
         combined = pd.DataFrame(0.0, index=idx, columns=prices.columns)
 
     return {
-        "weights"     : combined,
-        "positions"   : pd.DataFrame(positions),
-        "zscores"     : pd.DataFrame(zscores),
+        "weights": combined,
+        "positions": pd.DataFrame(positions),
+        "zscores": pd.DataFrame(zscores),
         "pair_weights": per_pair,
-        "specs"       : list(pairs),
+        "specs": list(pairs),
     }
 
 
 # ═══════════════════════════════════════════════════════════════
 # Walk-forward re-selection
 # ═══════════════════════════════════════════════════════════════
+
 
 def rolling_pairs(
     prices: pd.DataFrame,
@@ -1257,9 +1312,10 @@ def rolling_pairs(
     select_kwargs: dict | None = None,
     **portfolio_kwargs,
 ) -> dict:
-    """
-    Walk-forward pairs trading (Gatev, Goetzmann & Rouwenhorst): re-select the pairs on the
-    last ``formation`` bars, trade them for the next ``trading`` bars, repeat.
+    """Walk-forward pairs trading (Gatev, Goetzmann & Rouwenhorst).
+
+    Re-selects the pairs on the last ``formation`` bars, trades them for the next
+    ``trading`` bars, and repeats.
 
     A static pair list is chosen once on the training window, so its numbers on that window
     are in-sample and its out-of-sample life is whatever the relationship does next. Here
@@ -1296,7 +1352,7 @@ def rolling_pairs(
     screen_kwargs = screen_kwargs or {}
     select_kwargs = select_kwargs or {}
     idx = prices.index
-    n   = len(idx)
+    n = len(idx)
 
     first = formation
     if first_trade is not None:
@@ -1304,17 +1360,22 @@ def rolling_pairs(
 
     blocks, log_rows = [], []
     for t in range(first, n, trading):
-        stop  = min(t + trading, n)
-        table = cointegration_table(prices, returns, train_end=idx[t - 1],
-                                    train_start=idx[t - formation], **screen_kwargs)
+        stop = min(t + trading, n)
+        table = cointegration_table(
+            prices, returns, train_end=idx[t - 1], train_start=idx[t - formation], **screen_kwargs
+        )
         chosen = select_pairs(table, **select_kwargs)
-        specs  = specs_from_table(chosen[chosen["selected"]], max_pairs)
+        specs = specs_from_table(chosen[chosen["selected"]], max_pairs)
 
-        log_rows.append({
-            "trade_start": idx[t], "trade_end": idx[stop - 1],
-            "n_tested": len(table), "n_selected": len(specs),
-            "pairs": ", ".join(f"{s.ticker_a}/{s.ticker_b}" for s in specs),
-        })
+        log_rows.append(
+            {
+                "trade_start": idx[t],
+                "trade_end": idx[stop - 1],
+                "n_tested": len(table),
+                "n_selected": len(specs),
+                "pairs": ", ".join(f"{s.ticker_a}/{s.ticker_b}" for s in specs),
+            }
+        )
         if not specs:
             continue
 

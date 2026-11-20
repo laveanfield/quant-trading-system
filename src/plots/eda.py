@@ -1,20 +1,18 @@
-"""
-Reusable plotting functions.
+"""Reusable plotting functions."""
 
-"""
+from collections.abc import Iterable
 
+import matplotlib.pyplot as plt
 import numpy as np
 import pandas as pd
-import matplotlib.pyplot as plt
 from scipy import stats
 from statsmodels.graphics.tsaplots import plot_acf
 
 
 def plot_return_distribution(returns: pd.Series, colors: dict) -> plt.Figure:
-    """
-    Plots a histogram of returns compared to a normal distribution fit.
+    """Plots a histogram of returns compared to a normal distribution fit.
 
-    Useful for observing fat tails and skewness by comparing the empirical distribution with 
+    Useful for observing fat tails and skewness by comparing the empirical distribution with
     a normal distribution having the same mean and standard deviation.
 
     Args:
@@ -26,37 +24,39 @@ def plot_return_distribution(returns: pd.Series, colors: dict) -> plt.Figure:
         plt.Figure: The matplotlib Figure object containing the plot.
     """
     fig, ax = plt.subplots(figsize=(12, 6))
-    
+
     ax.hist(returns, bins=80, density=True, alpha=0.6, color=colors["primary"], label="empirical")
     x = np.linspace(returns.min(), returns.max(), 200)
-    ax.plot(x, stats.norm.pdf(x, returns.mean(), returns.std()), color=colors["negative"], lw=2, label="fitted normal")
-    
+    ax.plot(
+        x,
+        stats.norm.pdf(x, returns.mean(), returns.std()),
+        color=colors["negative"],
+        lw=2,
+        label="fitted normal",
+    )
+
     ax.set_title("Log return distribution vs normal fit")
     ax.legend()
-    
+
     return fig
 
 
 def plot_correlation_heatmap(
-    returns_df: pd.DataFrame,
-    cluster: bool = True,
-    annotate: bool | None = None
+    returns_df: pd.DataFrame, cluster: bool = True, annotate: bool | None = None
 ) -> plt.Figure:
-    """
-    Plots a correlation heatmap of returns between different tickers.
+    """Plots a correlation heatmap of returns between different tickers.
 
-    This function calculates the Pearson correlation matrix from a returns DataFrame and visualizes 
-    it as a heatmap. It supports hierarchical clustering to group highly correlated tickers together, 
-    making it easier to identify sector or factor blocks rather than a randomized alphabetical order.
+    This function calculates the Pearson correlation matrix from a returns DataFrame and
+    visualizes it as a heatmap. It supports hierarchical clustering to group highly correlated
+    tickers together, making it easier to identify sector or factor blocks rather than a
+    randomized alphabetical order.
 
     Args:
         returns_df (pd.DataFrame): DataFrame containing returns data (columns are tickers).
-        colors (dict): Dictionary specifying colors for the plot (note: this parameter is currently 
-            passed but not used in the function body).
-        cluster (bool, optional): If True, reorders tickers using hierarchical clustering based on 
+        cluster (bool, optional): If True, reorders tickers using hierarchical clustering based on
             the distance metric `1 - |corr|`. Defaults to True.
-        annotate (bool | None, optional): Whether to annotate each cell with its correlation value. 
-            If None, it automatically evaluates to True when the number of tickers is <= 15. This 
+        annotate (bool | None, optional): Whether to annotate each cell with its correlation value.
+            If None, it automatically evaluates to True when the number of tickers is <= 15. This
             avoids overlapping and unreadable text for large matrices. Defaults to None.
 
     Returns:
@@ -64,38 +64,44 @@ def plot_correlation_heatmap(
     """
     corr = returns_df.corr()
     n = len(corr)
- 
+
     if cluster and n > 2:
-        from scipy.cluster.hierarchy import linkage, dendrogram
+        from scipy.cluster.hierarchy import dendrogram, linkage
         from scipy.spatial.distance import squareform
+
         dist = (1 - corr.abs()).to_numpy(copy=True)
         np.fill_diagonal(dist, 0)
         dist = (dist + dist.T) / 2  # Force absolute symmetry to avoid float inaccuracies
         condensed = squareform(dist, checks=False)
         order = dendrogram(linkage(condensed, method="average"), no_plot=True)["leaves"]
         corr = corr.iloc[order, order]
- 
+
     if annotate is None:
         annotate = n <= 15
- 
+
     side = max(5, min(18, n * 0.28))
     fig, ax = plt.subplots(figsize=(side, side * 0.85))
     im = ax.imshow(corr, vmin=-1, vmax=1, cmap="RdBu_r")
- 
+
     fontsize = 9 if n <= 20 else max(3, 180 / n)
     ax.set_xticks(range(n))
     ax.set_yticks(range(n))
     ax.set_xticklabels(corr.columns, rotation=90, fontsize=fontsize)
     ax.set_yticklabels(corr.columns, fontsize=fontsize)
- 
+
     if annotate:
         for i in range(n):
             for j in range(n):
                 ax.text(
-                    j, i, f"{corr.iloc[i, j]:.2f}", ha="center", va="center",
-                    color="white" if abs(corr.iloc[i, j]) > 0.6 else "black", fontsize=8
+                    j,
+                    i,
+                    f"{corr.iloc[i, j]:.2f}",
+                    ha="center",
+                    va="center",
+                    color="white" if abs(corr.iloc[i, j]) > 0.6 else "black",
+                    fontsize=8,
                 )
- 
+
     fig.colorbar(im, ax=ax, label="Pearson correlation", shrink=0.8)
     suffix = " (clustered)" if cluster else ""
     ax.set_title(f"Return correlation between {n} tickers{suffix}")
@@ -104,8 +110,7 @@ def plot_correlation_heatmap(
 
 
 def plot_outlier_zscore(returns: pd.Series, colors: dict, z_thresh: float = 3.0) -> plt.Figure:
-    """
-    Marks days where the return's |z-score| > z_thresh on a timeline.
+    """Marks days where the return's |z-score| > z_thresh on a timeline.
 
     Args:
         returns (pd.Series): A pandas Series of returns.
@@ -119,67 +124,67 @@ def plot_outlier_zscore(returns: pd.Series, colors: dict, z_thresh: float = 3.0)
     outliers = returns[z.abs() > z_thresh]
 
     fig, ax = plt.subplots(figsize=(12, 6))
-    
+
     ax.plot(returns.index, returns.values, color=colors["gray"], alpha=0.6, lw=0.8, label="return")
     ax.scatter(
-        outliers.index, outliers.values, color=colors["negative"], zorder=5,
-        label=f"|z| > {z_thresh} ({len(outliers)} days, {len(outliers)/len(returns)*100:.1f}%)"
+        outliers.index,
+        outliers.values,
+        color=colors["negative"],
+        zorder=5,
+        label=f"|z| > {z_thresh} ({len(outliers)} days, {len(outliers) / len(returns) * 100:.1f}%)",
     )
-    
+
     ax.axhline(0, color="black", lw=0.5)
     ax.set_title(f"Return outliers by z-score (threshold {z_thresh})")
     ax.legend()
-    
+
     return fig
 
 
 def plot_rolling_volatility(
-    returns: pd.Series,
-    colors: dict,
-    window: int = 21,
-    periods_per_year: int = 252
+    returns: pd.Series, colors: dict, window: int = 21, periods_per_year: int = 252
 ) -> plt.Figure:
-    """
-    Plots rolling annualized volatility.
+    """Plots rolling annualized volatility.
 
-    Allows visualizing volatility clustering and regime changes over time, rather than relying on 
+    Allows visualizing volatility clustering and regime changes over time, rather than relying on
     a single average number.
 
     Args:
         returns (pd.Series): A pandas Series of returns.
         colors (dict): A dictionary containing color codes (requires "secondary" and "gray" keys).
         window (int, optional): Rolling window size in days. Defaults to 21.
-        periods_per_year (int, optional): Number of trading periods in a year for annualization. 
+        periods_per_year (int, optional): Number of trading periods in a year for annualization.
             Defaults to 252.
 
     Returns:
         plt.Figure: The matplotlib Figure object containing the plot.
     """
     roll_vol = returns.rolling(window).std() * np.sqrt(periods_per_year)
-    
+
     fig, ax = plt.subplots(figsize=(12, 6))
-    
+
     ax.plot(roll_vol.index, roll_vol.values, color=colors["secondary"])
-    ax.axhline(roll_vol.mean(), color=colors["gray"], ls="--", lw=1, label=f"average = {roll_vol.mean():.2f}")
-    
+    ax.axhline(
+        roll_vol.mean(),
+        color=colors["gray"],
+        ls="--",
+        lw=1,
+        label=f"average = {roll_vol.mean():.2f}",
+    )
+
     ax.set_title(f"Rolling {window}-day annualized volatility")
     ax.set_ylabel("Volatility (annualized)")
     ax.legend()
-    
+
     return fig
 
 
-def plot_acf_comparison(
-    returns: pd.Series,
-    colors: dict,
-    lags: int = 30
-) -> plt.Figure:
-    """
-    Plots the Autocorrelation Function (ACF) of returns vs squared returns.
+def plot_acf_comparison(returns: pd.Series, colors: dict, lags: int = 30) -> plt.Figure:
+    """Plots the Autocorrelation Function (ACF) of returns vs squared returns.
 
-    Returns typically exhibit almost no autocorrelation (weak-form efficiency), but squared returns 
-    OFTEN show clear positive autocorrelation. This indicates volatility clustering and is the reason 
-    returns shouldn't be assumed perfectly i.i.d. when annualizing the Sharpe ratio.
+    Returns typically exhibit almost no autocorrelation (weak-form efficiency), but squared returns
+    OFTEN show clear positive autocorrelation. This indicates volatility clustering and is the
+    reason returns shouldn't be assumed perfectly i.i.d. when annualizing the Sharpe ratio.
 
     Args:
         returns (pd.Series): A pandas Series of returns.
@@ -190,26 +195,22 @@ def plot_acf_comparison(
         plt.Figure: The matplotlib Figure object containing the plots.
     """
     fig, axes = plt.subplots(1, 2, figsize=(12, 6))
-    
+
     plot_acf(returns, lags=lags, ax=axes[0], color=colors["primary"])
     axes[0].set_title("ACF(return)")
-    
-    plot_acf(returns ** 2, lags=lags, ax=axes[1], color=colors["negative"])
+
+    plot_acf(returns**2, lags=lags, ax=axes[1], color=colors["negative"])
     axes[1].set_title("ACF(return^2) - volatility clustering")
-    
+
     fig.tight_layout()
-    
+
     return fig
 
 
 def plot_time_split(
-        train: pd.DataFrame,
-        val: pd.DataFrame,
-        test: pd.DataFrame,
-        price_col: str, colors: dict
+    train: pd.DataFrame, val: pd.DataFrame, test: pd.DataFrame, price_col: str, colors: dict
 ) -> plt.Figure:
-    """
-    Visualizes the time-based data split.
+    """Visualizes the time-based data split.
 
     Shows 3 non-overlapping regions over time (train, validation, and test).
 
@@ -218,31 +219,30 @@ def plot_time_split(
         val (pd.DataFrame): Validation dataset.
         test (pd.DataFrame): Testing dataset.
         price_col (str): The column name representing the price to plot.
-        colors (dict): A dictionary containing color codes (requires "primary", "secondary", 
+        colors (dict): A dictionary containing color codes (requires "primary", "secondary",
             and "negative" keys).
 
     Returns:
         plt.Figure: The matplotlib Figure object containing the plot.
     """
     fig, ax = plt.subplots(figsize=(12, 6))
-    
+
     ax.plot(train.index, train[price_col], color=colors["primary"], label="train")
     ax.plot(val.index, val[price_col], color=colors["secondary"], label="val")
     ax.plot(test.index, test[price_col], color=colors["negative"], label="test")
-    
+
     ax.set_title("Time-based split (train is in the past, test is in the future)")
     ax.legend()
-    
+
     return fig
 
 
 def plot_missing_matrix(panel: pd.DataFrame, colors: dict) -> plt.Figure:
-    """
-    Missingno-style matrix of the raw return panel.
+    """Missingno-style matrix of the raw return panel.
 
-    Rows are dates, columns are tickers, dark cells are present and light cells are missing. 
-    Vertical light bars at the left edge are late listings; an isolated light streak in the 
-    middle is the dangerous case, because a single such day is what `dropna()` charges the 
+    Rows are dates, columns are tickers, dark cells are present and light cells are missing.
+    Vertical light bars at the left edge are late listings; an isolated light streak in the
+    middle is the dangerous case, because a single such day is what `dropna()` charges the
     whole cross-section for.
 
     Args:
@@ -259,8 +259,12 @@ def plot_missing_matrix(panel: pd.DataFrame, colors: dict) -> plt.Figure:
 
     fig, ax = plt.subplots(figsize=(max(10, min(18, n * 0.22)), 6))
     ax.imshow(
-        present, aspect="auto", interpolation="nearest",
-        cmap=ListedColormap(["#f0f0f0", colors["primary"]]), vmin=0, vmax=1,
+        present,
+        aspect="auto",
+        interpolation="nearest",
+        cmap=ListedColormap(["#f0f0f0", colors["primary"]]),
+        vmin=0,
+        vmax=1,
     )
 
     ax.set_xticks(range(n))
@@ -278,11 +282,10 @@ def plot_missing_matrix(panel: pd.DataFrame, colors: dict) -> plt.Figure:
 
 
 def plot_pca_scree(pca: dict, colors: dict, n_show: int = 20) -> plt.Figure:
-    """
-    Scree plot with the cumulative explained-variance curve.
+    """Scree plot with the cumulative explained-variance curve.
 
-    The height of PC1 is the number to read: it is the share of everything that happens to the 
-    universe that is one common move. The dashed line marks the share each component would get 
+    The height of PC1 is the number to read: it is the share of everything that happens to the
+    universe that is one common move. The dashed line marks the share each component would get
     if the tickers were independent.
 
     Args:
@@ -299,18 +302,37 @@ def plot_pca_scree(pca: dict, colors: dict, n_show: int = 20) -> plt.Figure:
 
     fig, ax = plt.subplots(figsize=(12, 6))
 
-    ax.bar(range(1, len(ratio) + 1), 100 * ratio.to_numpy(), color=colors["primary"], label="explained variance")
-    ax.axhline(100 / n_total, color=colors["gray"], ls=":", lw=1, label=f"uncorrelated baseline ({100 / n_total:.1f}%)")
+    ax.bar(
+        range(1, len(ratio) + 1),
+        100 * ratio.to_numpy(),
+        color=colors["primary"],
+        label="explained variance",
+    )
+    ax.axhline(
+        100 / n_total,
+        color=colors["gray"],
+        ls=":",
+        lw=1,
+        label=f"uncorrelated baseline ({100 / n_total:.1f}%)",
+    )
     ax.set_xlabel("Principal component")
     ax.set_ylabel("Explained variance (%)")
     ax.set_xticks(range(1, len(ratio) + 1))
 
     twin = ax.twinx()
-    twin.plot(range(1, len(cumulative) + 1), 100 * cumulative.to_numpy(), "o-", color=colors["secondary"], lw=1.5)
+    twin.plot(
+        range(1, len(cumulative) + 1),
+        100 * cumulative.to_numpy(),
+        "o-",
+        color=colors["secondary"],
+        lw=1.5,
+    )
     twin.set_ylabel("Cumulative (%)", color=colors["secondary"])
     twin.set_ylim(0, 100)
 
-    ax.set_title(f"Scree plot - PC1 (market factor) explains {100 * ratio.iloc[0]:.1f}% of {n_total} tickers")
+    ax.set_title(
+        f"Scree plot - PC1 (market factor) explains {100 * ratio.iloc[0]:.1f}% of {n_total} tickers"
+    )
     ax.legend(loc="upper right")
     fig.tight_layout()
 
@@ -318,23 +340,19 @@ def plot_pca_scree(pca: dict, colors: dict, n_show: int = 20) -> plt.Figure:
 
 
 def plot_pc_loadings(
-    loadings: pd.DataFrame,
-    colors: dict,
-    component: str = "PC1",
-    sector_map: dict | None = None
+    loadings: pd.DataFrame, colors: dict, component: str = "PC1", sector_map: dict | None = None
 ) -> plt.Figure:
-    """
-    Loadings of one principal component, ticker by ticker.
+    """Loadings of one principal component, ticker by ticker.
 
-    For PC1 the loadings are effectively relative market betas. For PC2 and beyond the sign split 
-    is the interesting part: it usually separates two groups that move against each other, which 
+    For PC1 the loadings are effectively relative market betas. For PC2 and beyond the sign split
+    is the interesting part: it usually separates two groups that move against each other, which
     is where pair candidates and cross-sectional features come from.
 
     Args:
         loadings (pd.DataFrame): `pca["loadings"]`, tickers x components.
         colors (dict): Requires "primary", "negative" and "gray" keys.
         component (str, optional): Which component to plot. Defaults to "PC1".
-        sector_map (dict | None, optional): ticker -> sector, used to label the x-axis ticks. 
+        sector_map (dict | None, optional): ticker -> sector, used to label the x-axis ticks.
             Defaults to None.
 
     Returns:
@@ -363,16 +381,15 @@ def plot_pc_loadings(
 
 def plot_correlation_dendrogram(
     linkage_matrix: np.ndarray,
-    labels,
+    labels: Iterable[str],
     colors: dict,
     sector_map: dict | None = None,
-    color_threshold: float | None = None
+    color_threshold: float | None = None,
 ) -> plt.Figure:
-    """
-    Dendrogram over the Mantegna correlation distance.
+    """Dendrogram over the Mantegna correlation distance.
 
-    Merge height is distance, so the lower two tickers join, the more tightly they move 
-    together. Reading it against the declared sectors is the point: branches that mix 
+    Merge height is distance, so the lower two tickers join, the more tightly they move
+    together. Reading it against the declared sectors is the point: branches that mix
     sectors are telling you the sector label is not what drives the co-movement.
 
     Args:
@@ -394,8 +411,11 @@ def plot_correlation_dendrogram(
 
     fig, ax = plt.subplots(figsize=(max(9, len(labels) * 0.26), 6))
     dendrogram(
-        linkage_matrix, labels=leaf_labels, ax=ax,
-        color_threshold=color_threshold, above_threshold_color=colors["gray"],
+        linkage_matrix,
+        labels=leaf_labels,
+        ax=ax,
+        color_threshold=color_threshold,
+        above_threshold_color=colors["gray"],
     )
 
     ax.set_ylabel("Distance  sqrt(2(1 - rho))")
@@ -407,14 +427,9 @@ def plot_correlation_dendrogram(
 
 
 def plot_stat_histogram(
-    values: pd.Series,
-    colors: dict,
-    title: str,
-    xlabel: str,
-    threshold: float | None = None
+    values: pd.Series, colors: dict, title: str, xlabel: str, threshold: float | None = None
 ) -> plt.Figure:
-    """
-    Distribution of one statistic across the whole universe.
+    """Distribution of one statistic across the whole universe.
 
     Args:
         values (pd.Series): One value per ticker.
@@ -430,13 +445,22 @@ def plot_stat_histogram(
     fig, ax = plt.subplots(figsize=(12, 6))
 
     ax.hist(values.dropna(), bins=30, color=colors["primary"], alpha=0.8, edgecolor="white")
-    ax.axvline(values.median(), color=colors["gray"], ls="--", lw=1, label=f"median = {values.median():.4g}")
+    ax.axvline(
+        values.median(),
+        color=colors["gray"],
+        ls="--",
+        lw=1,
+        label=f"median = {values.median():.4g}",
+    )
 
     if threshold is not None:
         share = 100 * (values < threshold).mean()
         ax.axvline(
-            threshold, color=colors["negative"], ls="-", lw=1.5,
-            label=f"{threshold:g} ({share:.0f}% of tickers below)"
+            threshold,
+            color=colors["negative"],
+            ls="-",
+            lw=1.5,
+            label=f"{threshold:g} ({share:.0f}% of tickers below)",
         )
 
     ax.set_xlabel(xlabel)
@@ -449,11 +473,10 @@ def plot_stat_histogram(
 
 
 def plot_qq(returns: pd.Series, colors: dict) -> plt.Figure:
-    """
-    Normal QQ plot of returns.
+    """Normal QQ plot of returns.
 
-    Complements the histogram: the histogram is dominated by the centre where normality looks fine, 
-    while the QQ plot shows the tails, where it fails. The S-shape bending away from the line at 
+    Complements the histogram: the histogram is dominated by the centre where normality looks fine,
+    while the QQ plot shows the tails, where it fails. The S-shape bending away from the line at
     both ends is the fat-tail signature.
 
     Args:
@@ -483,12 +506,11 @@ def plot_qq(returns: pd.Series, colors: dict) -> plt.Figure:
 
 
 def plot_scaler_comparison(variants: dict, colors: dict, x_limit: float = 8.0) -> plt.Figure:
-    """
-    Compares scaler variants on the same series: distribution and tail behaviour.
+    """Compares scaler variants on the same series: distribution and tail behaviour.
 
-    The left panel overlays the output distributions, the right panel reports the residual 
-    excess kurtosis and the share of observations beyond 3 sigma. The aim is not to make 
-    outliers disappear (they carry regime information) but to stop one crash day from owning 
+    The left panel overlays the output distributions, the right panel reports the residual
+    excess kurtosis and the share of observations beyond 3 sigma. The aim is not to make
+    outliers disappear (they carry regime information) but to stop one crash day from owning
     the loss function.
 
     Args:
@@ -506,15 +528,23 @@ def plot_scaler_comparison(variants: dict, colors: dict, x_limit: float = 8.0) -
     for i, (label, series) in enumerate(variants.items()):
         s = series.dropna()
         axes[0].hist(
-            s, bins=120, range=(-x_limit, x_limit), density=True,
-            histtype="step", lw=1.6, color=palette[i % len(palette)], label=label
+            s,
+            bins=120,
+            range=(-x_limit, x_limit),
+            density=True,
+            histtype="step",
+            lw=1.6,
+            color=palette[i % len(palette)],
+            label=label,
         )
-        summary.append({
-            "variant": label,
-            "excess_kurtosis": s.kurtosis(),
-            "pct_beyond_3": 100 * (s.abs() > 3).mean(),
-            "max_abs": s.abs().max(),
-        })
+        summary.append(
+            {
+                "variant": label,
+                "excess_kurtosis": s.kurtosis(),
+                "pct_beyond_3": 100 * (s.abs() > 3).mean(),
+                "max_abs": s.abs().max(),
+            }
+        )
 
     axes[0].set_xlim(-x_limit, x_limit)
     axes[0].set_title("Distribution after scaling")
@@ -523,7 +553,7 @@ def plot_scaler_comparison(variants: dict, colors: dict, x_limit: float = 8.0) -
 
     table = pd.DataFrame(summary).set_index("variant")
     positions = np.arange(len(table))
-    axes[1].barh(positions, table["pct_beyond_3"], color=palette[:len(table)])
+    axes[1].barh(positions, table["pct_beyond_3"], color=palette[: len(table)])
     axes[1].set_yticks(positions)
     axes[1].set_yticklabels(table.index, fontsize=8)
     axes[1].set_xlabel("% of observations beyond 3 sigma")
@@ -538,8 +568,7 @@ def plot_scaler_comparison(variants: dict, colors: dict, x_limit: float = 8.0) -
 
 
 def plot_rolling_cross_section(cs_stats: pd.DataFrame, colors: dict) -> plt.Figure:
-    """
-    Rolling market-factor share and average pairwise correlation.
+    """Rolling market-factor share and average pairwise correlation.
 
     Both series spike together during crises. That is the regime signal a single
     full-sample correlation number cannot show, and it is the reason a model
@@ -554,11 +583,24 @@ def plot_rolling_cross_section(cs_stats: pd.DataFrame, colors: dict) -> plt.Figu
     """
     fig, ax = plt.subplots(figsize=(12, 6))
 
-    ax.plot(cs_stats.index, 100 * cs_stats["pc1_share"], color=colors["primary"], label="PC1 share of variance")
-    ax.plot(cs_stats.index, 100 * cs_stats["avg_pairwise_corr"], color=colors["secondary"], label="average pairwise correlation")
+    ax.plot(
+        cs_stats.index,
+        100 * cs_stats["pc1_share"],
+        color=colors["primary"],
+        label="PC1 share of variance",
+    )
+    ax.plot(
+        cs_stats.index,
+        100 * cs_stats["avg_pairwise_corr"],
+        color=colors["secondary"],
+        label="average pairwise correlation",
+    )
     ax.axhline(
-        100 * cs_stats["avg_pairwise_corr"].mean(), color=colors["gray"], ls="--", lw=1,
-        label=f"full-sample average corr = {100 * cs_stats['avg_pairwise_corr'].mean():.1f}%"
+        100 * cs_stats["avg_pairwise_corr"].mean(),
+        color=colors["gray"],
+        ls="--",
+        lw=1,
+        label=f"full-sample average corr = {100 * cs_stats['avg_pairwise_corr'].mean():.1f}%",
     )
 
     ax.set_ylabel("%")
@@ -570,13 +612,9 @@ def plot_rolling_cross_section(cs_stats: pd.DataFrame, colors: dict) -> plt.Figu
 
 
 def plot_split_regimes(
-    portfolio_returns: pd.Series,
-    train_end: str,
-    val_end: str,
-    colors: dict
+    portfolio_returns: pd.Series, train_end: str, val_end: str, colors: dict
 ) -> plt.Figure:
-    """
-    Equal-weight portfolio equity curve, shaded by train / validation / test.
+    """Equal-weight portfolio equity curve, shaded by train / validation / test.
 
     Makes the regime mismatch visible: a training window that is one long bull
     market followed by a validation window that is a drawdown is not a sampling
@@ -593,7 +631,12 @@ def plot_split_regimes(
         plt.Figure: The matplotlib Figure object containing the plot.
     """
     equity = 100 * np.exp(portfolio_returns.cumsum())
-    bounds = [equity.index.min(), pd.Timestamp(train_end), pd.Timestamp(val_end), equity.index.max()]
+    bounds = [
+        equity.index.min(),
+        pd.Timestamp(train_end),
+        pd.Timestamp(val_end),
+        equity.index.max(),
+    ]
     names = ["train", "val", "test"]
     shades = [colors["primary"], colors["secondary"], colors["negative"]]
 
@@ -602,15 +645,20 @@ def plot_split_regimes(
 
     for (start, end), name, shade in zip(zip(bounds[:-1], bounds[1:]), names, shades):
         ax.axvspan(start, end, color=shade, alpha=0.16)
-        block = portfolio_returns[(portfolio_returns.index > start) & (portfolio_returns.index <= end)]
+        block = portfolio_returns[
+            (portfolio_returns.index > start) & (portfolio_returns.index <= end)
+        ]
         if block.empty:
             continue
         annual = block.mean() * 252
         vol = block.std(ddof=1) * np.sqrt(252)
         ax.text(
-            start + (end - start) / 2, equity.max() * 0.98,
+            start + (end - start) / 2,
+            equity.max() * 0.98,
             f"{name}\n{annual:+.1%} p.a.\nvol {vol:.1%}",
-            ha="center", va="top", fontsize=9,
+            ha="center",
+            va="top",
+            fontsize=9,
         )
 
     ax.set_yscale("log")
@@ -621,9 +669,10 @@ def plot_split_regimes(
     return fig
 
 
-def plot_label_balance(balance: pd.DataFrame, colors: dict, train_end: str | None = None) -> plt.Figure:
-    """
-    Share of class 1 per year, with the 50% reference line.
+def plot_label_balance(
+    balance: pd.DataFrame, colors: dict, train_end: str | None = None
+) -> plt.Figure:
+    """Share of class 1 per year, with the 50% reference line.
 
     The overall ratio is close to 50/50 by construction and says nothing. The
     drift between years is the real finding, because it is a base-rate shift
@@ -648,8 +697,10 @@ def plot_label_balance(balance: pd.DataFrame, colors: dict, train_end: str | Non
         train_year = pd.Timestamp(train_end).year
         if train_year in balance.index:
             ax.axvline(
-                list(balance.index).index(train_year) + 0.5, color=colors["negative"], lw=1.5,
-                label=f"train ends {train_year}"
+                list(balance.index).index(train_year) + 0.5,
+                color=colors["negative"],
+                lw=1.5,
+                label=f"train ends {train_year}",
             )
 
     ax.set_ylabel("Share of class 1 (%)")

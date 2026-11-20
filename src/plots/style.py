@@ -1,5 +1,4 @@
-"""
-Shared plot styling: palette tokens and the small helpers every figure module uses.
+"""Shared plot styling: palette tokens and the small helpers every figure module uses.
 
 Kept apart from the plotting functions so a new module (pairs, alpha, portfolio) can
 reuse the same look without importing a plotting module it does not need.
@@ -12,7 +11,6 @@ import matplotlib.pyplot as plt
 import numpy as np
 from matplotlib.colors import LinearSegmentedColormap
 
-
 # Design rules used by every module in this package:
 #   - one measure per axis (no dual axes); series that need comparing are laid out as
 #     small multiples or a grid instead of 8 overlapping lines
@@ -21,13 +19,13 @@ from matplotlib.colors import LinearSegmentedColormap
 #   - text always wears an ink token, never a series colour; marks carry the colour
 #   - every chart has a table twin: the notebook prints the same numbers next to it
 
-SURFACE = "#fcfcfb"   # chart surface
-INK     = "#0b0b0b"   # primary text
-INK_2   = "#52514e"   # secondary text
-MUTED   = "#898781"   # axis / tick labels
-GRID    = "#e1e0d9"   # hairline grid
-AXIS    = "#c3c2b7"   # baseline / axis rule
-NEUTRAL = "#f0efec"   # diverging midpoint
+SURFACE = "#fcfcfb"  # chart surface
+INK = "#0b0b0b"  # primary text
+INK_2 = "#52514e"  # secondary text
+MUTED = "#898781"  # axis / tick labels
+GRID = "#e1e0d9"  # hairline grid
+AXIS = "#c3c2b7"  # baseline / axis rule
+NEUTRAL = "#f0efec"  # diverging midpoint
 
 # Colours that identify the train / val / test split. Taken from the dataviz reference
 # palette (slots 1-3), which passes the all-pairs colour-vision-deficiency and normal-vision
@@ -70,8 +68,10 @@ def figure_header(fig, title: str, subtitle: str | None = None) -> None:
 
 
 def diverging_cmap(colors: dict) -> LinearSegmentedColormap:
-    """negative colour -> neutral grey -> primary colour, equal arms."""
-    return LinearSegmentedColormap.from_list("factor_diverging", [colors["negative"], NEUTRAL, colors["primary"]])
+    """Negative colour -> neutral grey -> primary colour, equal arms."""
+    return LinearSegmentedColormap.from_list(
+        "factor_diverging", [colors["negative"], NEUTRAL, colors["primary"]]
+    )
 
 
 def ink_for(rgba) -> str:
@@ -79,14 +79,16 @@ def ink_for(rgba) -> str:
     lin = [c / 12.92 if c <= 0.03928 else ((c + 0.055) / 1.055) ** 2.4 for c in rgba[:3]]
     lum = 0.2126 * lin[0] + 0.7152 * lin[1] + 0.0722 * lin[2]
     contrast_white = 1.05 / (lum + 0.05)
-    contrast_ink = (lum + 0.05) / 0.0533      # luminance of #0b0b0b is ~0.0033
+    contrast_ink = (lum + 0.05) / 0.0533  # luminance of #0b0b0b is ~0.0033
     return "white" if contrast_white > contrast_ink else INK
 
 
 def grid_axes(n: int, ncols: int, panel_w: float, panel_h: float, top: float = 0.9, **kw):
-    """Small-multiples grid; returns (fig, flat list of the n used axes). Unused cells are hidden."""
+    """Small-multiples grid returning (fig, axes) with unused cells hidden."""
     nrows = int(np.ceil(n / ncols))
-    fig, axes = plt.subplots(nrows, ncols, figsize=(panel_w * ncols, panel_h * nrows + top), squeeze=False, **kw)
+    fig, axes = plt.subplots(
+        nrows, ncols, figsize=(panel_w * ncols, panel_h * nrows + top), squeeze=False, **kw
+    )
     fig.patch.set_facecolor(SURFACE)
     flat = list(axes.ravel())
     for ax in flat[n:]:

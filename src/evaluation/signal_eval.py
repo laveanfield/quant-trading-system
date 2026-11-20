@@ -1,5 +1,4 @@
-"""
-One yardstick for every alpha signal: factors, pairs trading and ML scores.
+"""One yardstick for every alpha signal: factors, pairs trading and ML scores.
 
 ``factors.py`` judges a factor at the IC level (does the score rank tomorrow's returns?).
 This module judges the same signal as a PORTFOLIO: weights are built from the score,
@@ -33,14 +32,14 @@ import pandas as pd
 import statsmodels.api as sm
 from scipy import stats as scipy_stats
 
+from src.analysis.stats import max_drawdown
 from src.config.config import TRADING_DAYS_PER_YEAR, TRAIN_END, VAL_END
 from src.factors.factors import forward_returns, ic_summary, information_coefficient
-from src.analysis.stats import max_drawdown
-
 
 # ═══════════════════════════════════════════════════════════════
 # Weights from a score
 # ═══════════════════════════════════════════════════════════════
+
 
 def _hold_between_rebalances(weights: pd.DataFrame, rebalance: int) -> pd.DataFrame:
     """Keeps weights fixed between rebalance dates (every ``rebalance`` rows)."""
@@ -53,8 +52,7 @@ def _hold_between_rebalances(weights: pd.DataFrame, rebalance: int) -> pd.DataFr
 
 
 def long_short_weights(score: pd.DataFrame, q: float = 0.2, rebalance: int = 1) -> pd.DataFrame:
-    """
-    Equal-weight long the top ``q`` and short the bottom ``q`` of each day's cross-section.
+    """Equal-weight long the top ``q`` and short the bottom ``q`` of each day's cross-section.
 
     Each leg sums to 1 in absolute value (gross exposure 2, net 0), so the portfolio
     return equals "mean return of the top bucket minus mean of the bottom bucket".
@@ -69,12 +67,13 @@ def long_short_weights(score: pd.DataFrame, q: float = 0.2, rebalance: int = 1) 
     Returns:
         pd.DataFrame: Target weights, same shape as ``score``.
     """
-    pct   = score.rank(axis=1, pct=True)
-    long  = (pct > 1 - q).astype(float)
+    pct = score.rank(axis=1, pct=True)
+    long = (pct > 1 - q).astype(float)
     short = (pct <= q).astype(float)
 
-    w = long.div(long.sum(axis=1).replace(0, np.nan), axis=0).fillna(0.0) \
-        - short.div(short.sum(axis=1).replace(0, np.nan), axis=0).fillna(0.0)
+    w = long.div(long.sum(axis=1).replace(0, np.nan), axis=0).fillna(0.0) - short.div(
+        short.sum(axis=1).replace(0, np.nan), axis=0
+    ).fillna(0.0)
 
     return _hold_between_rebalances(w, rebalance)
 
@@ -84,8 +83,7 @@ def quantile_weights(
     n_q: int = 5,
     rebalance: int = 1,
 ) -> dict[int, pd.DataFrame]:
-    """
-    Equal-weight long-only portfolio for each score quantile (1 = lowest score).
+    """Equal-weight long-only portfolio for each score quantile (1 = lowest score).
 
     Args:
         score (pd.DataFrame): Signal panel.
@@ -95,7 +93,7 @@ def quantile_weights(
     Returns:
         dict[int, pd.DataFrame]: Bucket number -> target weights.
     """
-    pct    = score.rank(axis=1, pct=True)
+    pct = score.rank(axis=1, pct=True)
     bucket = np.ceil(pct * n_q).clip(1, n_q)
 
     out = {}
@@ -111,9 +109,9 @@ def quantile_weights(
 # Weights to returns
 # ═══════════════════════════════════════════════════════════════
 
+
 def portfolio_returns(weights: pd.DataFrame, ret: pd.DataFrame) -> pd.Series:
-    """
-    Daily simple return of a weight panel, trading the weights from the NEXT day.
+    """Daily simple return of a weight panel, trading the weights from the NEXT day.
 
     ``weights`` are the targets decided at the close of each row. They earn the return
     of the following row, so a weight that "knows" row ``t``'s return cannot profit
@@ -139,8 +137,7 @@ def quantile_portfolio_returns(
     n_q: int = 5,
     rebalance: int = 1,
 ) -> pd.DataFrame:
-    """
-    Daily return of each quantile portfolio (columns ``Q1..Qn``), traded from the next day.
+    """Daily return of each quantile portfolio (columns ``Q1..Qn``), traded from the next day.
 
     Not the same thing as ``factors.quantile_returns``, which averages the h-day FORWARD
     return of each bucket (a signal statistic). This one is a tradable return series, so
@@ -155,15 +152,16 @@ def quantile_portfolio_returns(
     Returns:
         pd.DataFrame: One column per bucket.
     """
-    return pd.DataFrame({
-        f"Q{b}": portfolio_returns(w, ret)
-        for b, w in quantile_weights(score, n_q, rebalance).items()
-    })
+    return pd.DataFrame(
+        {
+            f"Q{b}": portfolio_returns(w, ret)
+            for b, w in quantile_weights(score, n_q, rebalance).items()
+        }
+    )
 
 
 def turnover(weights: pd.DataFrame) -> pd.Series:
-    """
-    Daily traded notional per unit of capital: ``sum_i |w_i,t - w_i,t-1|``.
+    """Daily traded notional per unit of capital: ``sum_i |w_i,t - w_i,t-1|``.
 
     A full daily rebalance of a long-short book (gross 2) is up to 4 on one day: each leg
     sells its old names and buys its new ones.
@@ -182,8 +180,7 @@ def net_returns(
     turnover_series: pd.Series,
     cost_bps: float = 5.0,
 ) -> pd.Series:
-    """
-    Subtracts a flat cost of ``cost_bps`` per unit of turnover.
+    """Subtracts a flat cost of ``cost_bps`` per unit of turnover.
 
     Turnover decided at the close of ``t`` is paid on the return of ``t + 1``, matching
     the one-day shift in ``portfolio_returns``.
@@ -205,6 +202,7 @@ def net_returns(
 # Sharpe with uncertainty, and CAPM alpha
 # ═══════════════════════════════════════════════════════════════
 
+
 def sharpe_ci(
     r: pd.Series,
     alpha: float = 0.05,
@@ -213,8 +211,7 @@ def sharpe_ci(
     block: int = 21,
     seed: int = 0,
 ) -> dict:
-    """
-    Annualised Sharpe ratio with a confidence interval.
+    """Annualised Sharpe ratio with a confidence interval.
 
     The analytic interval is Lo (2002): ``SE(SR) ~= sqrt((1 + SR^2 / 2) / T)`` on the
     per-period Sharpe, valid for i.i.d. returns. The optional moving-block bootstrap keeps
@@ -241,19 +238,19 @@ def sharpe_ci(
         return {"sharpe": np.nan, "lo": np.nan, "hi": np.nan}
 
     ann = np.sqrt(periods_per_year)
-    sr  = x.mean() / x.std(ddof=1)
-    se  = np.sqrt((1 + 0.5 * sr ** 2) / T)
-    z   = scipy_stats.norm.ppf(1 - alpha / 2)
+    sr = x.mean() / x.std(ddof=1)
+    se = np.sqrt((1 + 0.5 * sr**2) / T)
+    z = scipy_stats.norm.ppf(1 - alpha / 2)
     out = {"sharpe": sr * ann, "lo": (sr - z * se) * ann, "hi": (sr + z * se) * ann}
 
     if n_boot:
-        block    = min(block, T)
-        rng      = np.random.default_rng(seed)
+        block = min(block, T)
+        rng = np.random.default_rng(seed)
         n_blocks = int(np.ceil(T / block))
-        starts   = rng.integers(0, T - block + 1, size=(n_boot, n_blocks))
-        idx      = (starts[..., None] + np.arange(block)).reshape(n_boot, -1)[:, :T]
-        sample   = x[idx]
-        boot     = sample.mean(axis=1) / sample.std(axis=1, ddof=1) * ann
+        starts = rng.integers(0, T - block + 1, size=(n_boot, n_blocks))
+        idx = (starts[..., None] + np.arange(block)).reshape(n_boot, -1)[:, :T]
+        sample = x[idx]
+        boot = sample.mean(axis=1) / sample.std(axis=1, ddof=1) * ann
         out["boot_lo"], out["boot_hi"] = np.quantile(boot, [alpha / 2, 1 - alpha / 2])
 
     return out
@@ -270,8 +267,7 @@ def capm_alpha(
     lags: int = 5,
     periods_per_year: int = TRADING_DAYS_PER_YEAR,
 ) -> dict:
-    """
-    Regresses a strategy's returns on the market: ``r_t = alpha + beta * m_t + e_t``.
+    """Regresses a strategy's returns on the market: ``r_t = alpha + beta * m_t + e_t``.
 
     A "dollar-neutral" long-short book is not automatically market-neutral: long low-vol /
     short high-vol is net SHORT beta, so in a bull market it loses money for reasons that
@@ -297,8 +293,8 @@ def capm_alpha(
     )
 
     return {
-        "beta"      : float(fit.params[1]),
-        "alpha_ann" : float(fit.params[0]) * periods_per_year,
+        "beta": float(fit.params[1]),
+        "alpha_ann": float(fit.params[0]) * periods_per_year,
         "alpha_t_nw": float(fit.tvalues[0]),
     }
 
@@ -307,22 +303,23 @@ def capm_alpha(
 # One-row summaries
 # ═══════════════════════════════════════════════════════════════
 
-def default_splits(include_test: bool = False, start=None) -> dict[str, tuple]:
-    """
-    Train / val (and optionally test) date ranges from ``config.TRAIN_END`` / ``VAL_END``.
+
+def default_splits(include_test: bool = False, start: str | None = None) -> dict[str, tuple]:
+    """Train / val (and optionally test) date ranges from ``config.TRAIN_END`` / ``VAL_END``.
 
     Test is excluded by default: it is opened exactly once, after every choice is made.
 
     Args:
         include_test (bool, optional): Add the test split. Defaults to False.
-        start (optional): Start of the train split (None = from the first row). Defaults to None.
+        start (str | None, optional): Start of the train split (None = from the first row).
+            Defaults to None.
 
     Returns:
         dict[str, tuple]: Split name -> (start, end); ``None`` means open-ended.
     """
     splits = {
         "train": (start, TRAIN_END),
-        "val"  : (pd.Timestamp(TRAIN_END) + pd.Timedelta(days=1), VAL_END),
+        "val": (pd.Timestamp(TRAIN_END) + pd.Timedelta(days=1), VAL_END),
     }
     if include_test:
         splits["test"] = (pd.Timestamp(VAL_END) + pd.Timedelta(days=1), None)
@@ -337,8 +334,7 @@ def portfolio_stats(
     market: pd.Series | None = None,
     periods_per_year: int = TRADING_DAYS_PER_YEAR,
 ) -> dict:
-    """
-    Return, risk, Sharpe (with CI), net Sharpe, turnover, drawdown and (optionally) CAPM alpha.
+    """Return, risk, Sharpe (with CI), net Sharpe, turnover, drawdown and (optionally) CAPM alpha.
 
     Args:
         gross (pd.Series): Gross daily returns.
@@ -352,19 +348,23 @@ def portfolio_stats(
             ``sharpe_net``, ``turnover_ann``, ``max_dd`` and, with ``market``, ``beta``,
             ``alpha_ann``, ``alpha_t_nw``.
     """
-    net  = net_returns(gross, turnover_series, cost_bps)
-    ci   = sharpe_ci(gross, periods_per_year=periods_per_year)
-    capm = capm_alpha(gross, market, periods_per_year=periods_per_year) if market is not None else {}
+    net = net_returns(gross, turnover_series, cost_bps)
+    ci = sharpe_ci(gross, periods_per_year=periods_per_year)
+    capm = (
+        capm_alpha(gross, market, periods_per_year=periods_per_year) if market is not None else {}
+    )
 
     return {
-        "ret_ann"     : gross.mean() * periods_per_year,
-        "vol_ann"     : gross.std() * np.sqrt(periods_per_year),
-        "sharpe"      : ci["sharpe"],
-        "sharpe_lo"   : ci["lo"],
-        "sharpe_hi"   : ci["hi"],
-        "sharpe_net"  : sharpe_ci(net, periods_per_year=periods_per_year)["sharpe"],
+        "ret_ann": gross.mean() * periods_per_year,
+        "vol_ann": gross.std() * np.sqrt(periods_per_year),
+        "sharpe": ci["sharpe"],
+        "sharpe_lo": ci["lo"],
+        "sharpe_hi": ci["hi"],
+        "sharpe_net": sharpe_ci(net, periods_per_year=periods_per_year)["sharpe"],
         "turnover_ann": turnover_series.mean() * periods_per_year,
-        "max_dd"      : max_drawdown(np.cumprod(1 + gross.fillna(0).to_numpy())) if len(gross) else np.nan,
+        "max_dd": max_drawdown(np.cumprod(1 + gross.fillna(0).to_numpy()))
+        if len(gross)
+        else np.nan,
         **capm,
     }
 
@@ -376,8 +376,7 @@ def evaluate_weights(
     cost_bps: float = 5.0,
     market: pd.Series | None = None,
 ) -> pd.DataFrame:
-    """
-    Portfolio statistics of a weight panel, one row per split.
+    """Portfolio statistics of a weight panel, one row per split.
 
     Beta and alpha are measured against ``market`` (default: the equal-weight market of
     ``ret``). Days before the first position (signal warm-up) are excluded, otherwise a
@@ -400,8 +399,8 @@ def evaluate_weights(
         pd.DataFrame: One row per split, with ``n_days`` and the ``portfolio_stats`` columns.
     """
     splits = splits or default_splits()
-    gross  = portfolio_returns(weights, ret)
-    to     = turnover(weights).reindex(gross.index).fillna(0.0)
+    gross = portfolio_returns(weights, ret)
+    to = turnover(weights).reindex(gross.index).fillna(0.0)
     market = market_returns(ret) if market is None else market
 
     # Start counting the day after the first non-zero position.
@@ -431,8 +430,7 @@ def evaluate_signal(
     splits: dict[str, tuple] | None = None,
     purge: bool = True,
 ) -> pd.DataFrame:
-    """
-    IC statistics plus long-short portfolio statistics, one row per split.
+    """IC statistics plus long-short portfolio statistics, one row per split.
 
     Choose ``horizon`` and ``rebalance`` together from the IC-decay table of the signal
     (a slow signal evaluated at a 5-day rebalance pays turnover for nothing).
@@ -456,8 +454,8 @@ def evaluate_signal(
             the rest from ``evaluate_weights``.
     """
     splits = splits or default_splits()
-    ic     = information_coefficient(score, forward_returns(ret, horizon))
-    port   = evaluate_weights(long_short_weights(score, q, rebalance), ret, splits, cost_bps)
+    ic = information_coefficient(score, forward_returns(ret, horizon))
+    port = evaluate_weights(long_short_weights(score, q, rebalance), ret, splits, cost_bps)
 
     ic_rows = {}
     for name, (start, end) in splits.items():
@@ -482,8 +480,7 @@ def compare_signals(
     splits: dict[str, tuple] | None = None,
     purge: bool = True,
 ) -> pd.DataFrame:
-    """
-    Every signal through the same yardstick, stacked into one table.
+    """Every signal through the same yardstick, stacked into one table.
 
     Score signals (factors, ML) go through ``evaluate_signal``; signals that already are
     positions (pairs) go through ``evaluate_weights`` and have no IC columns. All of them
@@ -494,7 +491,12 @@ def compare_signals(
         ret (pd.DataFrame): Log-return panel.
         weights (dict[str, pd.DataFrame] | None, optional): Name -> weight panel (target
             weights decided at the close, NOT shifted). Defaults to None.
-        horizon, q, rebalance, cost_bps, splits, purge: As in ``evaluate_signal``.
+        horizon (int, optional): Forward-return horizon in trading days. Defaults to 5.
+        q (float, optional): Quantile tail fraction. Defaults to 0.2.
+        rebalance (int, optional): Rebalance period in trading days. Defaults to 5.
+        cost_bps (float, optional): One-way transaction cost in bps. Defaults to 5.0.
+        splits (dict[str, tuple] | None, optional): Split definitions. Defaults to None.
+        purge (bool, optional): Whether to purge split boundaries. Defaults to True.
 
     Returns:
         pd.DataFrame: MultiIndex (signal, split).
@@ -511,9 +513,9 @@ def compare_signals(
 
 
 def random_scores(like: pd.DataFrame, seed: int = 0) -> pd.DataFrame:
-    """
-    Random scores on the same grid as ``like``: what "no skill" looks like through the
-    same pipeline (costs, rebalance, splits).
+    """Generates random scores on the same grid as ``like``.
+
+    Shows what "no skill" looks like through the same pipeline (costs, rebalance, splits).
 
     Every signal should be read against this row. A real signal has a Sharpe interval that
     clears the random one; with a handful of tickers and a few years, even random scores

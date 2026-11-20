@@ -1,35 +1,36 @@
-"""
-Panel-level diagnostics for a multi-asset return matrix.
-
-"""
+"""Panel-level diagnostics for a multi-asset return matrix."""
 
 from __future__ import annotations
 
 import warnings
+from collections.abc import Iterable
+from pathlib import Path
 
 import numpy as np
 import pandas as pd
 from scipy.cluster.hierarchy import fcluster, linkage
 from scipy.spatial.distance import squareform
 
-from src.analysis.stats import arch_lm_test, jarque_bera_test, ljung_box_test, max_drawdown
-from src.analysis.stats import adf_regression_stat
-
+from src.analysis.stats import (
+    adf_regression_stat,
+    arch_lm_test,
+    jarque_bera_test,
+    ljung_box_test,
+    max_drawdown,
+)
 
 # ///////////////////////////////////////////
 # Loading & data integrity
 # ///////////////////////////////////////////
 
+
 def load_returns_panel(
-    paths,
-    price_col: str = "Close",
-    log: bool = True
+    paths: Iterable[Path], price_col: str = "Close", log: bool = True
 ) -> pd.DataFrame:
-    """
-    Loads every ticker into one aligned return panel without dropping anything.
+    """Loads every ticker into one aligned return panel without dropping anything.
 
     Args:
-        paths (Iterable[Path]): Parquet files, one per ticker. The file stem is used as the 
+        paths (Iterable[Path]): Parquet files, one per ticker. The file stem is used as the
             column name.
         price_col (str, optional): Price column to read. Defaults to "Close".
         log (bool, optional): If True compute log returns, else simple returns. Defaults to True.
@@ -48,19 +49,19 @@ def load_returns_panel(
 
 
 def missing_report(panel: pd.DataFrame) -> pd.DataFrame:
-    """
-    Per-ticker missing-data audit against the union calendar.
+    """Per-ticker missing-data audit against the union calendar.
 
-    The first observation of every ticker is NaN by construction (the shift used to build returns), 
-    so it is excluded from the missing count. What remains is genuine absence: 
+    The first observation of every ticker is NaN by construction (the shift used to build returns),
+    so it is excluded from the missing count. What remains is genuine absence:
     late listings, delistings, halts, bad vendor rows.
 
     Args:
         panel (pd.DataFrame): Raw return panel from `load_returns_panel` (NaNs kept).
 
     Returns:
-        pd.DataFrame: One row per ticker with first/last valid date, observation count, missing count 
-            inside its own listed range, and the missing percentage. Sorted worst-first.
+        pd.DataFrame: One row per ticker with first/last valid date, observation count,
+            missing count inside its own listed range, and the missing percentage.
+            Sorted worst-first.
     """
     rows = []
     calendar = panel.index
@@ -69,20 +70,26 @@ def missing_report(panel: pd.DataFrame) -> pd.DataFrame:
         s = panel[col]
         first, last = s.first_valid_index(), s.last_valid_index()
         inside = s.loc[first:last] if first is not None else s
-        
+
         interior_missing = int(inside.isna().sum()) - (1 if first is not None else 0)
         interior_missing = max(interior_missing, 0)
 
-        rows.append({
-            "ticker": col,
-            "first_obs": first,
-            "last_obs": last,
-            "n_obs": int(s.notna().sum()),
-            "missing_in_range": interior_missing,
-            "missing_pct": 100 * interior_missing / max(len(inside), 1),
-            "days_before_listing": int((calendar < first).sum()) if first is not None else len(calendar),
-            "days_after_delisting": int((calendar > last).sum()) if last is not None else len(calendar)
-        })
+        rows.append(
+            {
+                "ticker": col,
+                "first_obs": first,
+                "last_obs": last,
+                "n_obs": int(s.notna().sum()),
+                "missing_in_range": interior_missing,
+                "missing_pct": 100 * interior_missing / max(len(inside), 1),
+                "days_before_listing": int((calendar < first).sum())
+                if first is not None
+                else len(calendar),
+                "days_after_delisting": int((calendar > last).sum())
+                if last is not None
+                else len(calendar),
+            }
+        )
 
     report = pd.DataFrame(rows).set_index("ticker")
 
@@ -90,8 +97,7 @@ def missing_report(panel: pd.DataFrame) -> pd.DataFrame:
 
 
 def dropna_impact(panel: pd.DataFrame) -> dict:
-    """
-    Quantifies exactly what `panel.dropna()` throws away.
+    """Quantifies exactly what `panel.dropna()` throws away.
 
     This is the measurement that justifies (or condemns) the one-line dropna.
     If `rows_lost_interior` is ~0, dropna is safe for this universe and can stay;
@@ -102,7 +108,7 @@ def dropna_impact(panel: pd.DataFrame) -> dict:
 
     Returns:
         dict: Row counts before/after, rows lost at the start of the sample
-            (unavoidable, caused by the return shift and late listings) versus rows lost in the 
+            (unavoidable, caused by the return shift and late listings) versus rows lost in the
             interior, and the tickers responsible for the interior losses.
     """
     clean = panel.dropna()
@@ -114,7 +120,8 @@ def dropna_impact(panel: pd.DataFrame) -> dict:
 
     culprits = (
         panel.loc[interior_lost].isna().sum().sort_values(ascending=False)
-        if len(interior_lost) else pd.Series(dtype=int)
+        if len(interior_lost)
+        else pd.Series(dtype=int)
     )
 
     return {
@@ -133,12 +140,9 @@ def dropna_impact(panel: pd.DataFrame) -> dict:
 # Per-ticker summary statistics
 # ///////////////////////////////////////////
 
-def summary_table(
-    returns_df: pd.DataFrame,
-    periods_per_year: int = 252
-) -> pd.DataFrame:
-    """
-    Descriptive statistics for every ticker in one table.
+
+def summary_table(returns_df: pd.DataFrame, periods_per_year: int = 252) -> pd.DataFrame:
+    """Descriptive statistics for every ticker in one table.
 
     Args:
         returns_df (pd.DataFrame): Clean log-return panel (no NaNs).
@@ -153,20 +157,22 @@ def summary_table(
         equity = np.exp(r.cumsum()).to_numpy()
         vol_ann = r.std(ddof=1) * np.sqrt(periods_per_year)
 
-        rows.append({
-            "ticker": col,
-            "n": len(r),
-            "mean_ann": r.mean() * periods_per_year,
-            "vol_ann": vol_ann,
-            "sharpe_ann": (r.mean() * periods_per_year) / vol_ann if vol_ann else np.nan,
-            "skew": r.skew(),
-            "excess_kurtosis": r.kurtosis(),
-            "max_drawdown": max_drawdown(equity),
-            "worst_day": r.min(),
-            "best_day": r.max(),
-            "pct_up_days": 100 * (r > 0).mean(),
-            "pct_beyond_3sd": 100 * (((r - r.mean()) / r.std()).abs() > 3).mean(),
-        })
+        rows.append(
+            {
+                "ticker": col,
+                "n": len(r),
+                "mean_ann": r.mean() * periods_per_year,
+                "vol_ann": vol_ann,
+                "sharpe_ann": (r.mean() * periods_per_year) / vol_ann if vol_ann else np.nan,
+                "skew": r.skew(),
+                "excess_kurtosis": r.kurtosis(),
+                "max_drawdown": max_drawdown(equity),
+                "worst_day": r.min(),
+                "best_day": r.max(),
+                "pct_up_days": 100 * (r > 0).mean(),
+                "pct_beyond_3sd": 100 * (((r - r.mean()) / r.std()).abs() > 3).mean(),
+            }
+        )
 
     return pd.DataFrame(rows).set_index("ticker").sort_values("vol_ann", ascending=False)
 
@@ -175,16 +181,14 @@ def summary_table(
 # Statistical tests, run across the whole universe
 # ///////////////////////////////////////////
 
-def stationarity_table(
-    returns_df: pd.DataFrame,
-    maxlag: int | None = 20,
-    autolag: str | None = "AIC"
-) -> pd.DataFrame:
-    """
-    ADF test on log prices and on log returns, for every ticker.
 
-    The point is the contrast, not either column alone: log prices should fail to reject the 
-    unit root (I(1)) while returns should reject it decisively (I(0)). That contrast is the 
+def stationarity_table(
+    returns_df: pd.DataFrame, maxlag: int | None = 20, autolag: str | None = "AIC"
+) -> pd.DataFrame:
+    """ADF test on log prices and on log returns, for every ticker.
+
+    The point is the contrast, not either column alone: log prices should fail to reject the
+    unit root (I(1)) while returns should reject it decisively (I(0)). That contrast is the
     prerequisite for cointegration-based pair selection.
 
     Args:
@@ -207,28 +211,26 @@ def stationarity_table(
             adf_p = adf_regression_stat(log_price.to_numpy(), maxlag=maxlag, autolag=autolag)
             adf_r = adf_regression_stat(r.to_numpy(), maxlag=maxlag, autolag=autolag)
 
-            rows.append({
-                "ticker": col,
-                "adf_stat_price": adf_p["statistic"],
-                "adf_pvalue_price": adf_p["p_value"],
-                "adf_stat_return": adf_r["statistic"],
-                "adf_pvalue_return": adf_r["p_value"],
-                "price_stationary_5pct": adf_p["p_value"] < 0.05,
-                "return_stationary_5pct": adf_r["p_value"] < 0.05,
-            })
+            rows.append(
+                {
+                    "ticker": col,
+                    "adf_stat_price": adf_p["statistic"],
+                    "adf_pvalue_price": adf_p["p_value"],
+                    "adf_stat_return": adf_r["statistic"],
+                    "adf_pvalue_return": adf_r["p_value"],
+                    "price_stationary_5pct": adf_p["p_value"] < 0.05,
+                    "return_stationary_5pct": adf_r["p_value"] < 0.05,
+                }
+            )
 
     return pd.DataFrame(rows).set_index("ticker")
 
 
-def heteroskedasticity_table(
-    returns_df: pd.DataFrame,
-    lags: int = 10
-) -> pd.DataFrame:
-    """
-    ARCH-LM, Ljung-Box and Jarque-Bera for every ticker.
+def heteroskedasticity_table(returns_df: pd.DataFrame, lags: int = 10) -> pd.DataFrame:
+    """ARCH-LM, Ljung-Box and Jarque-Bera for every ticker.
 
-    Turns the ACF eyeball test into numbers: Ljung-Box on the raw return should mostly fail to 
-    reject (no linear predictability), while ARCH-LM and Ljung-Box on the squared return should 
+    Turns the ACF eyeball test into numbers: Ljung-Box on the raw return should mostly fail to
+    reject (no linear predictability), while ARCH-LM and Ljung-Box on the squared return should
     reject nearly everywhere (volatility clustering).
 
     Args:
@@ -249,20 +251,22 @@ def heteroskedasticity_table(
 
             arch = arch_lm_test(demeaned, lags=lags)
             lb_r = ljung_box_test(demeaned, lags=lags)
-            lb_r2 = ljung_box_test(demeaned ** 2, lags=lags)
+            lb_r2 = ljung_box_test(demeaned**2, lags=lags)
             jb = jarque_bera_test(r)
 
-            rows.append({
-                "ticker": col,
-                "arch_lm_pvalue": arch["lm_pvalue"],
-                "ljungbox_return_pvalue": lb_r["p_value"],
-                "ljungbox_return2_pvalue": lb_r2["p_value"],
-                "jarque_bera_pvalue": jb["p_value"],
-                "has_arch_effect_5pct": arch["lm_pvalue"] < 0.05,
-                "return_autocorrelated_5pct": lb_r["p_value"] < 0.05,
-                "return2_autocorrelated_5pct": lb_r2["p_value"] < 0.05,
-                "rejects_normal_5pct": jb["p_value"] < 0.05,
-            })
+            rows.append(
+                {
+                    "ticker": col,
+                    "arch_lm_pvalue": arch["lm_pvalue"],
+                    "ljungbox_return_pvalue": lb_r["p_value"],
+                    "ljungbox_return2_pvalue": lb_r2["p_value"],
+                    "jarque_bera_pvalue": jb["p_value"],
+                    "has_arch_effect_5pct": arch["lm_pvalue"] < 0.05,
+                    "return_autocorrelated_5pct": lb_r["p_value"] < 0.05,
+                    "return2_autocorrelated_5pct": lb_r2["p_value"] < 0.05,
+                    "rejects_normal_5pct": jb["p_value"] < 0.05,
+                }
+            )
 
     return pd.DataFrame(rows).set_index("ticker")
 
@@ -271,28 +275,26 @@ def heteroskedasticity_table(
 # Cross-sectional structure: PCA & clustering
 # ///////////////////////////////////////////
 
-def pca_returns(
-    returns_df: pd.DataFrame,
-    standardize: bool = True,
-    n_components: int | None = None
-) -> dict:
-    """
-    Eigen-decomposition of the return covariance (or correlation) matrix.
 
-    PC1 is the market factor. Its explained-variance share answers the question the average 
-    pairwise correlation only hints at: how much of everything that happens to these tickers 
-    is one common move. If PC1 is large, absolute-return features are mostly learning beta 
+def pca_returns(
+    returns_df: pd.DataFrame, standardize: bool = True, n_components: int | None = None
+) -> dict:
+    """Eigen-decomposition of the return covariance (or correlation) matrix.
+
+    PC1 is the market factor. Its explained-variance share answers the question the average
+    pairwise correlation only hints at: how much of everything that happens to these tickers
+    is one common move. If PC1 is large, absolute-return features are mostly learning beta
     and cross-sectional (daily-demeaned) features are needed instead.
 
     Args:
         returns_df (pd.DataFrame): Clean return panel (rows = dates, cols = tickers).
-        standardize (bool, optional): If True decompose the correlation matrix so high-volatility tickers do 
-            not dominate. Defaults to True.
+        standardize (bool, optional): If True decompose the correlation matrix so
+            high-volatility tickers do not dominate. Defaults to True.
         n_components (int | None, optional): Keep only the top components. Defaults to None.
 
     Returns:
-        dict: ``explained_variance_ratio`` (pd.Series), ``cumulative`` (pd.Series), ``loadings`` 
-            (pd.DataFrame, tickers x PCs) and ``scores`` (pd.DataFrame, dates x PCs — the factor 
+        dict: ``explained_variance_ratio`` (pd.Series), ``cumulative`` (pd.Series), ``loadings``
+            (pd.DataFrame, tickers x PCs) and ``scores`` (pd.DataFrame, dates x PCs — the factor
             return time series).
     """
     x = returns_df.dropna()
@@ -324,14 +326,12 @@ def pca_returns(
 
 
 def correlation_linkage(
-    returns_df: pd.DataFrame,
-    method: str = "average"
+    returns_df: pd.DataFrame, method: str = "average"
 ) -> tuple[np.ndarray, pd.DataFrame]:
-    """
-    Hierarchical clustering on the Mantegna correlation distance.
+    """Hierarchical clustering on the Mantegna correlation distance.
 
-    Uses ``d = sqrt(2 * (1 - rho))``, which satisfies the triangle inequality and is therefore 
-    a proper metric, unlike ``1 - rho`` or ``0.5 * (1 - rho)``, which are monotone dissimilarities 
+    Uses ``d = sqrt(2 * (1 - rho))``, which satisfies the triangle inequality and is therefore
+    a proper metric, unlike ``1 - rho`` or ``0.5 * (1 - rho)``, which are monotone dissimilarities
     but distort the tree geometry.
 
     Args:
@@ -345,7 +345,7 @@ def correlation_linkage(
     corr = returns_df.corr()
     dist = np.sqrt(2 * (1 - corr.to_numpy()))
     np.fill_diagonal(dist, 0.0)
-    dist = (dist + dist.T) / 2 # avoiding floating-point error
+    dist = (dist + dist.T) / 2  # avoiding floating-point error
 
     z = linkage(squareform(dist, checks=False), method=method)
 
@@ -354,16 +354,15 @@ def correlation_linkage(
 
 def cluster_vs_sector(
     linkage_matrix: np.ndarray,
-    tickers,
+    tickers: Iterable[str],
     n_clusters: int,
-    sector_map: dict | None = None
+    sector_map: dict | None = None,
 ) -> pd.DataFrame:
-    """
-    Cuts the dendrogram and lines the result up against the declared sectors.
+    """Cuts the dendrogram and lines the result up against the declared sectors.
 
-    Clusters that recover the sector labels are evidence that sector membership is a usable 
-    feature; clusters that cut across sectors mean the co-movement is driven by something 
-    else (factor exposure, size, rate sensitivity) and a sector dummy would be the wrong 
+    Clusters that recover the sector labels are evidence that sector membership is a usable
+    feature; clusters that cut across sectors mean the co-movement is driven by something
+    else (factor exposure, size, rate sensitivity) and a sector dummy would be the wrong
     abstraction.
 
     Args:
@@ -385,12 +384,9 @@ def cluster_vs_sector(
 
 
 def rolling_cross_section_stats(
-    returns_df: pd.DataFrame,
-    window: int = 252,
-    step: int = 5
+    returns_df: pd.DataFrame, window: int = 252, step: int = 5
 ) -> pd.DataFrame:
-    """
-    Rolling market-factor share and average pairwise correlation.
+    """Rolling market-factor share and average pairwise correlation.
 
     A single average correlation number for the whole sample hides the thing that
     matters: correlation spikes in crises, which is exactly when diversification
@@ -414,7 +410,7 @@ def rolling_cross_section_stats(
 
     dates, pc1, avg_corr = [], [], []
     for end in range(window, len(x) + 1, step):
-        chunk = values[end - window:end]
+        chunk = values[end - window : end]
         corr = np.corrcoef(chunk, rowvar=False)
         corr = np.nan_to_num(corr, nan=0.0)
 
@@ -423,16 +419,18 @@ def rolling_cross_section_stats(
         avg_corr.append((corr.sum() - np.trace(corr)) / off_diag_count)
         dates.append(x.index[end - 1])
 
-    return pd.DataFrame({"pc1_share": pc1, "avg_pairwise_corr": avg_corr}, index=pd.Index(dates, name="date"))
+    return pd.DataFrame(
+        {"pc1_share": pc1, "avg_pairwise_corr": avg_corr}, index=pd.Index(dates, name="date")
+    )
 
 
 # ///////////////////////////////////////////
 # Split regimes
 # ///////////////////////////////////////////
 
+
 def equal_weight_portfolio(returns_df: pd.DataFrame) -> pd.Series:
-    """
-    Daily equal-weight (rebalanced) portfolio log return.
+    """Daily equal-weight (rebalanced) portfolio log return.
 
     Args:
         returns_df (pd.DataFrame): Clean log-return panel.
@@ -446,13 +444,9 @@ def equal_weight_portfolio(returns_df: pd.DataFrame) -> pd.Series:
 
 
 def split_regime_table(
-    returns_df: pd.DataFrame,
-    train_end: str,
-    val_end: str,
-    periods_per_year: int = 252
+    returns_df: pd.DataFrame, train_end: str, val_end: str, periods_per_year: int = 252
 ) -> pd.DataFrame:
-    """
-    Characterizes train / validation / test as market regimes.
+    """Characterizes train / validation / test as market regimes.
 
     A chronological split is correct methodology but it silently hands the model
     three different worlds. Quantifying the gap up front explains, in advance,
@@ -472,7 +466,8 @@ def split_regime_table(
     port = equal_weight_portfolio(returns_df)
     splits = {
         "train": returns_df.index <= pd.Timestamp(train_end),
-        "val": (returns_df.index > pd.Timestamp(train_end)) & (returns_df.index <= pd.Timestamp(val_end)),
+        "val": (returns_df.index > pd.Timestamp(train_end))
+        & (returns_df.index <= pd.Timestamp(val_end)),
         "test": returns_df.index > pd.Timestamp(val_end),
     }
 
@@ -487,18 +482,20 @@ def split_regime_table(
         corr = block.corr().to_numpy()
         n_assets = corr.shape[0]
 
-        rows.append({
-            "split": name,
-            "start": r.index.min().date(),
-            "end": r.index.max().date(),
-            "n_days": len(r),
-            "return_ann": r.mean() * periods_per_year,
-            "vol_ann": vol_ann,
-            "sharpe_ann": (r.mean() * periods_per_year) / vol_ann if vol_ann else np.nan,
-            "max_drawdown": max_drawdown(np.exp(r.cumsum()).to_numpy()),
-            "pct_up_days": 100 * (r > 0).mean(),
-            "avg_pairwise_corr": (corr.sum() - np.trace(corr)) / (n_assets * (n_assets - 1)),
-        })
+        rows.append(
+            {
+                "split": name,
+                "start": r.index.min().date(),
+                "end": r.index.max().date(),
+                "n_days": len(r),
+                "return_ann": r.mean() * periods_per_year,
+                "vol_ann": vol_ann,
+                "sharpe_ann": (r.mean() * periods_per_year) / vol_ann if vol_ann else np.nan,
+                "max_drawdown": max_drawdown(np.exp(r.cumsum()).to_numpy()),
+                "pct_up_days": 100 * (r > 0).mean(),
+                "avg_pairwise_corr": (corr.sum() - np.trace(corr)) / (n_assets * (n_assets - 1)),
+            }
+        )
 
     return pd.DataFrame(rows).set_index("split")
 
@@ -507,25 +504,22 @@ def split_regime_table(
 # Label design
 # ///////////////////////////////////////////
 
-def make_forward_labels(
-    returns_df: pd.DataFrame,
-    horizon: int = 1,
-    mode: str = "sign",
-    quantile: float = 0.2
-) -> pd.DataFrame:
-    """
-    Builds forward-looking classification labels without leaking the present.
 
-    The forward return over ``[t+1, t+horizon]`` is assigned to row ``t``, so a feature observed at 
-    ``t`` predicts something strictly in the future. The last `horizon` rows become NaN, which is 
+def make_forward_labels(
+    returns_df: pd.DataFrame, horizon: int = 1, mode: str = "sign", quantile: float = 0.2
+) -> pd.DataFrame:
+    """Builds forward-looking classification labels without leaking the present.
+
+    The forward return over ``[t+1, t+horizon]`` is assigned to row ``t``, so a feature observed at
+    ``t`` predicts something strictly in the future. The last `horizon` rows become NaN, which is
     correct — they are not yet knowable.
 
     Modes:
-        - ``sign``: 1 if the forward return is positive. Naturally lands near 50/50 and has very low 
+        - ``sign``: 1 if the forward return is positive. Naturally lands near 50/50 and has very low
           signal-to-noise at a 1-day horizon.
-        - ``cross_sectional``: 1 for the top `quantile` of that day's cross-section, 0 for the bottom, 
-          NaN in between. Balanced by construction and market-neutral, which is usually the better target
-          for a universe this size.
+        - ``cross_sectional``: 1 for the top `quantile` of that day's cross-section,
+          0 for the bottom, NaN in between. Balanced by construction and
+          market-neutral, which is usually the better target for a universe this size.
 
     Args:
         returns_df (pd.DataFrame): Clean log-return panel.
@@ -559,11 +553,10 @@ def make_forward_labels(
 
 
 def label_balance_by_year(labels: pd.DataFrame) -> pd.DataFrame:
-    """
-    Class balance per calendar year.
+    """Class balance per calendar year.
 
-    The overall ratio is nearly useless, daily direction is always close to 50/50. What matters 
-    is whether the base rate drifts between the training years and the evaluation years, which is 
+    The overall ratio is nearly useless, daily direction is always close to 50/50. What matters
+    is whether the base rate drifts between the training years and the evaluation years, which is
     a distribution shift the model cannot learn its way out of.
 
     Args:

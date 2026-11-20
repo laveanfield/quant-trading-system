@@ -11,8 +11,8 @@ ipykernel
 pytest
 
 # Phase 2+
-# scikit-learn
-# xgboost
-# lightgbm
-# cvxpy            # portfolio optimization
-# PyPortfolioOpt
+scikit-learn
+xgboost
+lightgbm
+cvxpy            # portfolio optimization
+PyPortfolioOpt

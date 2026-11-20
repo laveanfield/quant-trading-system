@@ -1,5 +1,4 @@
-"""
-Factor construction and cross-sectional validation.
+"""Factor construction and cross-sectional validation.
 
 Every public function in this module is either:
 
@@ -10,12 +9,11 @@ Every public function in this module is either:
   - a **combiner** that merges multiple single-factor DataFrames into a
     composite alpha.
 
-None of these functions plots anything. All of them respect the look-ahead
-constraint: every output at time t is computed exclusively from data up to and
-including t.
+All of them respect the look-ahead constraint: every output at time t is computed exclusively
+from data up to and including t.
 
-Factors returned are raw (un-ranked, un-scaled). Rank-standardise before
-combining or passing to a model:
+Factors returned are raw (un-ranked, un-scaled). Rank-standardise before combining or passing
+to a model:
 
     factor_ranked = factor.rank(axis=1, pct=True) - 0.5   # zero-centred
 
@@ -26,52 +24,37 @@ Reference timeline (for a factor defined at day t):
   OR
   - Return measured from open t+1 to open t+H  (horizon=H)
 
-All validators here use **close-to-close** returns shifted by 1 day, which
-slightly over-estimates achievable performance but is the accepted convention
-for large-cap daily factor research.
+All validators here use **close-to-close** returns shifted by 1 day, which slightly over-estimates
+achievable performance but is the accepted convention for large-cap daily factor research.
 """
 
 from __future__ import annotations
 
-import warnings
 from typing import Callable, Sequence
 
 import numpy as np
 import pandas as pd
 from scipy import stats as scipy_stats
 
-
 # ///////////////////////////////////////////
 # Builders
 # ///////////////////////////////////////////
+
 
 def momentum(
     prices: pd.DataFrame,
     lookback: int = 252,
     skip: int = 21,
 ) -> pd.DataFrame:
-    """
-    Classical price momentum (12-1 month by default).
+    """Classical price momentum (12-1 month by default).
 
-    Computes the cumulative log return over ``[t - lookback, t - skip]``,
-    skipping the most recent ``skip`` days to avoid the well-documented
-    1-month short-term reversal that would otherwise partially cancel the
-    signal.
+    Computes the cumulative log return over ``[t - lookback, t - skip]``, skipping the most recent
+    ``skip`` days to avoid the well-documented 1-month short-term reversal that would otherwise
+    partially cancel the signal.
 
-    The skip is not optional styling — Jegadeesh & Titman (1993) and every
-    replication since document that the reversal effect at lag 1 is large
-    enough to flip the sign of a no-skip momentum strategy on daily data.
-
-    **Autocorrelation note (this 69-ticker universe):** Ljung-Box tests on raw
-    daily returns found that 64/69 tickers reject the null of zero
-    autocorrelation at lag 1 (p < 0.05). This is unusual — standard large-cap
-    universes show near-zero serial correlation. In this universe it means:
-      - Multi-horizon momentum features (1d, 5d, 21d) are more justified than
-        typical; the autocorrelation structure supports persistence signals.
-      - Short-horizon momentum (``lookback=5, skip=0``) may be additive rather
-        than pure reversal. Check IC at each horizon before discarding.
-      - Likely cause: survivorship bias in the 69-ticker selection biases the
-        pool toward historically strong-performing names with persistent trends.
+    The skip is not optional styling — Jegadeesh & Titman (1993) and every replication since
+    document that the reversal effect at lag 1 is large enough to flip the sign of a no-skip
+    momentum strategy on daily data.
 
     Args:
         prices (pd.DataFrame): Adjusted close prices, dates x tickers.
@@ -85,8 +68,8 @@ def momentum(
             first ``lookback`` rows of each ticker.
     """
     log_p = np.log(prices)
-    past  = log_p.shift(skip)          # price skip days ago
-    start = log_p.shift(lookback)      # price lookback days ago
+    past = log_p.shift(skip)  # price skip days ago
+    start = log_p.shift(lookback)  # price lookback days ago
     return past - start
 
 
@@ -94,12 +77,11 @@ def short_term_reversal(
     prices: pd.DataFrame,
     lookback: int = 5,
 ) -> pd.DataFrame:
-    """
-    Short-term price reversal (negative of recent return).
+    """Short-term price reversal (negative of recent return).
 
     Stocks that fell sharply over the past ``lookback`` days tend to mean-revert
     at daily/weekly horizons. The factor is negated so that a higher score still
-    means "expect higher return" — consistent with all other factors in this
+    means "expect higher return" which is consistent with all other factors in this
     module.
 
     Args:
@@ -118,13 +100,11 @@ def low_volatility(
     returns: pd.DataFrame,
     window: int = 63,
 ) -> pd.DataFrame:
-    """
-    Low-volatility factor: negative of rolling realised volatility.
+    """Low-volatility factor: negative of rolling realised volatility.
 
-    Negated so that lower-vol stocks get higher scores, consistent with the
-    low-vol anomaly (Baker, Bradley & Wurgler 2011): low-volatility stocks
-    earn risk-adjusted returns equal to or above high-volatility stocks despite
-    naive theory predicting the opposite.
+    Negated so that lower-vol stocks get higher scores, consistent with the low-vol anomaly
+    (Baker, Bradley & Wurgler 2011): low-volatility stocks earn risk-adjusted returns equal
+    to or above high-volatility stocks despite naive theory predicting the opposite.
 
     Args:
         returns (pd.DataFrame): Log returns, dates x tickers.
@@ -143,21 +123,20 @@ def size_proxy(
     prices: pd.DataFrame,
     shares_outstanding: pd.DataFrame | None = None,
 ) -> pd.DataFrame:
-    """
-    Size factor: negative log of market cap (or price if shares unavailable).
+    """Size factor: negative log of market cap (or price if shares unavailable).
 
     **Do not use the price fallback for selection or as a model feature.** It is
     not a size measure, and with vendor-adjusted prices (``auto_adjust=True``, as
-    in ``data_infra.py``) it carries look-ahead:
+    in ``scripts/data_ingestion.py``) it carries look-ahead:
 
-      - An adjusted price LEVEL at date t is the quoted price divided by every
-        split and dividend factor that happens AFTER t. A stock that splits next
-        year already looks "cheap" today; the future is baked into the data. The
-        look-ahead test in ``lookahead_check`` cannot see this, because it is in
-        the input panel, not in the code. Ratios of adjusted prices (returns,
-        momentum, z-scores within one stock's own window) are unaffected.
-      - Even without that, the level mostly encodes cumulative past return plus an
-        arbitrary starting price, so the factor behaves like a long-term reversal.
+    - An adjusted price LEVEL at date t is the quoted price divided by every
+      split and dividend factor that happens AFTER t. A stock that splits next
+      year already looks "cheap" today; the future is baked into the data. The
+      look-ahead test in ``lookahead_check`` cannot see this, because it is in
+      the input panel, not in the code. Ratios of adjusted prices (returns,
+      momentum, z-scores within one stock's own window) are unaffected.
+    - Even without that, the level mostly encodes cumulative past return plus an
+      arbitrary starting price, so the factor behaves like a long-term reversal.
 
     A usable size factor needs ``shares_outstanding`` and UNADJUSTED prices, as
     point-in-time market cap. If ``shares_outstanding`` is provided the proper
@@ -186,8 +165,7 @@ def dollar_volume(
     volume: pd.DataFrame,
     window: int = 63,
 ) -> pd.DataFrame:
-    """
-    Average traded value (price x volume) over the last ``window`` days.
+    """Average traded value (price x volume) over the last ``window`` days.
 
     The only size/liquidity measure available without shares outstanding. Big, liquid
     names trade many dollars a day, so it ranks the universe by size well enough for a
@@ -215,8 +193,7 @@ def size_liquidity(
     volume: pd.DataFrame,
     window: int = 63,
 ) -> pd.DataFrame:
-    """
-    Size/liquidity factor: smaller average dollar volume scores higher.
+    """Size/liquidity factor: smaller average dollar volume scores higher.
 
     Small-minus-big convention (like ``size_proxy``) with a measure that is usable
     here: ``-log(dollar_volume)``. Unlike ``size_proxy`` it does not use the adjusted
@@ -239,8 +216,7 @@ def rolling_beta(
     market_returns: pd.Series | None = None,
     window: int = 252,
 ) -> pd.DataFrame:
-    """
-    Rolling OLS beta of each ticker on the market, from past data only.
+    """Rolling OLS beta of each ticker on the market, from past data only.
 
     ``beta_t = Cov(r_i, r_m) / Var(r_m)`` over the ``window`` rows ending at ``t``
     (included), so row ``t`` is known at the close of ``t``. NaN until ``window``
@@ -263,11 +239,11 @@ def rolling_beta(
         market_returns = np.log1p(np.expm1(returns).mean(axis=1))
     mkt = market_returns.reindex(returns.index)
 
-    roll   = dict(window=window, min_periods=window)
+    roll = dict(window=window, min_periods=window)
     mean_xy = returns.mul(mkt, axis=0).rolling(**roll).mean()
-    mean_x  = returns.rolling(**roll).mean()
-    mean_y  = mkt.rolling(**roll).mean()
-    var_y   = mkt.rolling(**roll).var(ddof=0)
+    mean_x = returns.rolling(**roll).mean()
+    mean_y = mkt.rolling(**roll).mean()
+    var_y = mkt.rolling(**roll).var(ddof=0)
 
     cov = mean_xy - mean_x.mul(mean_y, axis=0)
 
@@ -279,8 +255,7 @@ def low_beta(
     market_returns: pd.Series | None = None,
     window: int = 252,
 ) -> pd.DataFrame:
-    """
-    Betting-against-beta factor: lower 12-month beta scores higher.
+    """Betting-against-beta factor: lower 12-month beta scores higher.
 
     Frazzini & Pedersen (2014): leverage-constrained investors overpay for high-beta
     stocks, so low-beta names earn more per unit of risk. Beware that a long-short book
@@ -302,15 +277,13 @@ def value_proxy(
     prices: pd.DataFrame,
     window: int = 252,
 ) -> pd.DataFrame:
-    """
-    Value factor: negative of normalised price level relative to its own history.
+    """Value factor: negative of normalised price level relative to its own history.
 
-    A proper value factor requires book value or earnings, which are not
-    available in price feeds. This proxy uses the deviation of the current log
-    price from its rolling mean — a stock trading far above its own historical
-    average is expensive; one trading below is cheap. This is a mean-reversion
-    signal in disguise, not a fundamental value factor, and should be labelled
-    as such in any writeup.
+    A proper value factor requires book value or earnings, which are not available in price feeds.
+    This proxy uses the deviation of the current log price from its rolling mean, a stock trading
+    far above its own historical average is expensive; one trading below is cheap. This is a
+    mean-reversion signal in disguise, not a fundamental value factor, and should be labelled as
+    such in any writeup.
 
     Args:
         prices (pd.DataFrame): Adjusted close prices, dates x tickers.
@@ -321,9 +294,9 @@ def value_proxy(
         pd.DataFrame: Factor scores (negated z-score of log price vs history).
             NaN for the first ``window - 1`` rows.
     """
-    log_p  = np.log(prices)
-    roll   = log_p.rolling(window, min_periods=window)
-    z      = (log_p - roll.mean()) / roll.std()
+    log_p = np.log(prices)
+    roll = log_p.rolling(window, min_periods=window)
+    z = (log_p - roll.mean()) / roll.std()
     return -z
 
 
@@ -332,14 +305,12 @@ def volume_trend(
     short_window: int = 5,
     long_window: int = 63,
 ) -> pd.DataFrame:
-    """
-    Volume trend: ratio of recent to historical average volume, log-scaled.
+    """Volume trend: ratio of recent to historical average volume, log-scaled.
 
-    Rising volume ahead of a move is a classical filter for confirming momentum
-    signals (Blume, Easley & O'Hara 1994). As a standalone factor the
-    predictive power is weak — it is most useful as an interaction with
-    momentum: high momentum + rising volume is more reliable than high momentum
-    + shrinking volume.
+    Rising volume ahead of a move is a classical filter for confirming momentum signals
+    (Blume, Easley & O'Hara 1994). As a standalone factor the predictive power is weak,
+    it is most useful as an interaction with momentum: high momentum + rising volume is
+    more reliable than high momentum + shrinking volume.
 
     Args:
         volume (pd.DataFrame): Raw volume panel, dates x tickers.
@@ -351,7 +322,7 @@ def volume_trend(
             is picking up relative to the baseline.
     """
     v_short = volume.rolling(short_window, min_periods=short_window).mean()
-    v_long  = volume.rolling(long_window,  min_periods=long_window).mean()
+    v_long = volume.rolling(long_window, min_periods=long_window).mean()
     return np.log(v_short / v_long)
 
 
@@ -360,50 +331,51 @@ def idiosyncratic_momentum(
     market_returns: pd.Series | None = None,
     lookback: int = 252,
     skip: int = 21,
+    min_periods: int = 60,
 ) -> pd.DataFrame:
-    """
-    Momentum on the residual after removing the market component.
+    """Computes momentum on the residual after removing the market component.
 
-    Standard price momentum mixes the stock's own information with the common
-    market move. Stripping the market factor (PC1 from EDA) leaves the part of
-    the momentum that is specific to the stock — this is a cleaner signal
-    because it is orthogonal to the beta of each name.
+    Standard price momentum mixes the stock's own information with the common market move.
+    Stripping the market factor (PC1 from EDA) leaves the part of the momentum that is specific
+    to the stock, this is a cleaner signal because it is orthogonal to the beta of each name.
 
-    If ``market_returns`` is None the equal-weight cross-section mean is used
-    as the market proxy (cheap, no leakage: only uses the 69-ticker universe).
+    If ``market_returns`` is None the equal-weight cross-section mean is used as the market
+    proxy (cheap, no leakage: only uses the 69-ticker universe).
 
     Args:
         returns (pd.DataFrame): Log returns, dates x tickers.
-        market_returns (pd.Series | None, optional): Market return per day.
-            Defaults to None (uses equal-weight mean of the panel).
-        lookback (int, optional): Cumulative return window. Defaults to 252.
-        skip (int, optional): Recency skip. Defaults to 21.
+        market_returns (pd.Series | None, optional): Market return per day. Defaults to None
+            (uses equal-weight mean of the panel).
+        lookback (int, optional): Cumulative return and rolling beta window in trading days.
+            Defaults to 252.
+        skip (int, optional): Recency skip window in trading days. Defaults to 21.
+        min_periods (int, optional): Minimum number of observations in the rolling window
+            required to estimate market variance and covariance for the beta calculation.
+            Must be between 2 and ``lookback``. Defaults to 60.
 
     Returns:
-        pd.DataFrame: Factor scores (cumulative idiosyncratic log return).
+        pd.DataFrame: Factor scores (cumulative idiosyncratic log return), same shape as
+            ``returns``.
+
+    Raises:
+        ValueError: If ``min_periods`` is less than 2 or greater than
+            ``lookback``.
     """
+    if min_periods < 2 or min_periods > lookback:
+        raise ValueError(
+            f"min_periods must be between 2 and lookback ({lookback}), got {min_periods}."
+        )
+
     if market_returns is None:
         market_returns = returns.mean(axis=1)
 
-    # Vectorised rolling beta via rolling covariance / rolling variance.
-    #
-    # This replaces the previous O(N × T) double loop which was extremely slow
-    # for N=69 tickers × T≈2800 trading days (≈193 000 inner iterations).
-    #
-    # The pandas rolling engine computes these in C and is ~100× faster:
-    #
-    #   beta_t = Cov(r_stock, r_mkt) / Var(r_mkt)
-    #
-    # over a rolling window of length ``lookback``. Using min_periods=60 mirrors
-    # the original validity guard (skip if fewer than 60 finite observations).
     mkt = market_returns.reindex(returns.index)
 
     # Rolling variance of the market (scalar series)
-    mkt_var = mkt.rolling(lookback, min_periods=60).var()
+    mkt_var = mkt.rolling(lookback, min_periods=min_periods).var()
 
-    # Rolling covariance of each stock with the market (DataFrame × Series)
-    # pandas .rolling().cov(other) computes element-wise cov per column.
-    mkt_cov = returns.rolling(lookback, min_periods=60).cov(mkt)
+    # Rolling covariance of each stock with the market
+    mkt_cov = returns.rolling(lookback, min_periods=min_periods).cov(mkt)
 
     # Beta DataFrame: same shape as returns
     betas = mkt_cov.div(mkt_var, axis=0)
@@ -412,15 +384,13 @@ def idiosyncratic_momentum(
     residuals = returns.sub(betas.mul(mkt, axis=0))
 
     # Cumulative idiosyncratic return over [t-lookback, t-skip]
-    # (mirrors the skip convention in momentum())
-    cum      = residuals.rolling(lookback, min_periods=lookback).sum()
-    skip_cum = residuals.rolling(skip,     min_periods=skip    ).sum()
+    cum = residuals.rolling(lookback, min_periods=lookback).sum()
+    skip_cum = residuals.rolling(skip, min_periods=skip).sum()
     return cum - skip_cum
 
 
 def cross_sectional_zscore(factor: pd.DataFrame) -> pd.DataFrame:
-    """
-    Rank-normalises a raw factor to a daily cross-sectional z-score.
+    """Rank-normalises a raw factor to a daily cross-sectional z-score.
 
     This is the standard pre-processing step before IC computation or model
     input: it removes the time-series level and scale of the factor so that
@@ -443,8 +413,7 @@ def sector_neutralize(
     sector_map: dict[str, str],
     min_names: int = 2,
 ) -> pd.DataFrame:
-    """
-    Subtracts the same-day sector average from every score.
+    """Subtracts the same-day sector average from every score.
 
     What remains ranks a stock against its own sector, so a long-short book built on the
     result does not turn into a sector bet (for example long all of Utilities for a
@@ -467,7 +436,9 @@ def sector_neutralize(
     """
     missing = [c for c in panel.columns if c not in sector_map]
     if missing:
-        raise ValueError(f"no sector for tickers: {missing[:10]}{' ...' if len(missing) > 10 else ''}")
+        raise ValueError(
+            f"no sector for tickers: {missing[:10]}{' ...' if len(missing) > 10 else ''}"
+        )
 
     out = pd.DataFrame(np.nan, index=panel.index, columns=panel.columns)
     sectors = pd.Series({c: sector_map[c] for c in panel.columns})
@@ -479,13 +450,13 @@ def sector_neutralize(
     return out
 
 
-# ═══════════════════════════════════════════════════════════════
+# ///////////////////////////////////////////
 # Validators
-# ═══════════════════════════════════════════════════════════════
+# ///////////////////////////////////////////
+
 
 def forward_returns(returns: pd.DataFrame, horizon: int = 1) -> pd.DataFrame:
-    """
-    Cumulative log return over the NEXT ``horizon`` days: ``sum(r[t+1 .. t+horizon])``.
+    """Cumulative log return over the NEXT ``horizon`` days: ``sum(r[t+1 .. t+horizon])``.
 
     Row ``t`` holds what is earned AFTER the signal observed at the close of
     ``t`` — the only thing a factor at ``t`` is allowed to predict. The last
@@ -508,8 +479,7 @@ def _rowwise_corr(
     method: str = "spearman",
     min_obs: int = 10,
 ) -> pd.Series:
-    """
-    Cross-sectional correlation of two panels, one value per date.
+    """Cross-sectional correlation of two panels, one value per date.
 
     Vectorised replacement for a per-date ``scipy.stats.spearmanr`` loop (about
     100x faster, same numbers: ties get average ranks). Both panels are masked to
@@ -518,7 +488,8 @@ def _rowwise_corr(
     the sum.
 
     Args:
-        a, b (pd.DataFrame): Panels with the same kind of axes (dates x tickers).
+        a (pd.DataFrame): First panel (dates x tickers).
+        b (pd.DataFrame): Second panel (dates x tickers).
         method (str, optional): "spearman" (rank) or "pearson". Defaults to "spearman".
         min_obs (int, optional): Minimum common names for a date to count.
             Defaults to 10.
@@ -544,8 +515,7 @@ def _rowwise_corr(
 
 
 def _newey_west_se(x: np.ndarray, lags: int) -> float:
-    """
-    Standard error of the mean of ``x`` using a Newey-West (Bartlett) variance.
+    """Standard error of the mean of ``x`` using a Newey-West (Bartlett) variance.
 
     With ``lags = 0`` this is exactly ``std(ddof=1) / sqrt(n)``. Overlapping
     h-day forward returns make consecutive daily ICs share h-1 days of outcome, so
@@ -579,9 +549,10 @@ def information_coefficient(
     forward_returns: pd.DataFrame,
     method: str = "spearman",
 ) -> pd.Series:
-    """
-    Information Coefficient (IC): daily cross-sectional rank correlation
-    between factor scores and subsequent returns.
+    """Computes the daily Information Coefficient (IC).
+
+    Measures daily cross-sectional rank correlation between factor scores and
+    subsequent returns.
 
     IC is the single most important number in factor research. A factor with
     IC = 0 has no predictive power. Anything above 0.02 consistently is
@@ -614,8 +585,7 @@ def information_coefficient(
 
 
 def ic_summary(ic_series: pd.Series, horizon: int = 1) -> dict:
-    """
-    Summarises an IC series into the standard factor scorecard metrics.
+    """Summarises an IC series into the standard factor scorecard metrics.
 
     ``horizon`` matters for the significance numbers. When the IC is measured
     against an h-day forward return, ICs on consecutive days overlap by h-1 days,
@@ -637,25 +607,27 @@ def ic_summary(ic_series: pd.Series, horizon: int = 1) -> dict:
     """
     horizon = max(int(horizon), 1)
     clean = ic_series.dropna()
-    n     = len(clean)
-    mean  = clean.mean()
-    std   = clean.std(ddof=1)
-    se    = _newey_west_se(clean.to_numpy(), lags=horizon - 1)
+    n = len(clean)
+    mean = clean.mean()
+    std = clean.std(ddof=1)
+    se = _newey_west_se(clean.to_numpy(), lags=horizon - 1)
 
     t_stat = mean / se if np.isfinite(se) and se > 0 else np.nan
-    n_eff  = n / horizon
-    p_val  = 2 * scipy_stats.t.sf(abs(t_stat), df=max(n_eff - 1, 1)) if np.isfinite(t_stat) else np.nan
+    n_eff = n / horizon
+    p_val = (
+        2 * scipy_stats.t.sf(abs(t_stat), df=max(n_eff - 1, 1)) if np.isfinite(t_stat) else np.nan
+    )
 
     return {
-        "n_days"       : n,
-        "n_eff"        : n_eff,
-        "mean_ic"      : mean,
-        "ic_std"       : std,
-        "ic_se"        : se,
-        "ir"           : mean / std if std > 0 else np.nan,
-        "ic_t_stat"    : t_stat,
-        "ic_p_value"   : p_val,
-        "pct_positive" : (clean > 0).mean(),
+        "n_days": n,
+        "n_eff": n_eff,
+        "mean_ic": mean,
+        "ic_std": std,
+        "ic_se": se,
+        "ir": mean / std if std > 0 else np.nan,
+        "ic_t_stat": t_stat,
+        "ic_p_value": p_val,
+        "pct_positive": (clean > 0).mean(),
     }
 
 
@@ -665,8 +637,7 @@ def quantile_returns(
     n_quantiles: int = 5,
     horizon: int = 1,
 ) -> pd.DataFrame:
-    """
-    Computes average forward returns per factor quantile.
+    """Computes average forward returns per factor quantile.
 
     Stocks are sorted into ``n_quantiles`` buckets each day based on their
     factor score (Q1 = lowest scores, Q5 = highest). The daily equal-weight
@@ -696,20 +667,19 @@ def quantile_returns(
     f, r = f.where(valid), r.where(valid)
 
     n_valid = valid.sum(axis=1)
-    ranks   = f.rank(axis=1, method="first")
-    bucket  = np.ceil(ranks.div(n_valid.where(n_valid > 0), axis=0) * n_quantiles)
+    ranks = f.rank(axis=1, method="first")
+    bucket = np.ceil(ranks.div(n_valid.where(n_valid > 0), axis=0) * n_quantiles)
 
-    result = pd.DataFrame({
-        f"Q{k}": r.where(bucket == k).mean(axis=1) for k in range(1, n_quantiles + 1)
-    })
+    result = pd.DataFrame(
+        {f"Q{k}": r.where(bucket == k).mean(axis=1) for k in range(1, n_quantiles + 1)}
+    )
     result = result[n_valid >= n_quantiles * 2].dropna(how="all")
 
     return result * (252 / horizon)
 
 
 def factor_turnover(factor: pd.DataFrame, n_quantiles: int = 5) -> pd.Series:
-    """
-    Average daily turnover of the extreme quantiles.
+    """Average daily turnover of the extreme quantiles.
 
     Turnover measures what fraction of the portfolio changes each day.
     A factor with 100% daily turnover requires trading every name every day —
@@ -742,9 +712,9 @@ def factor_turnover(factor: pd.DataFrame, n_quantiles: int = 5) -> pd.Series:
     threshold = 1 - 1 / n_quantiles
     top = (factor.rank(axis=1, pct=True, na_option="keep") >= threshold).to_numpy()
 
-    n_top   = top.sum(axis=1)
-    valid   = n_top > 0
-    prev    = np.vstack([np.zeros((1, top.shape[1]), dtype=bool), top[:-1]])
+    n_top = top.sum(axis=1)
+    valid = n_top > 0
+    prev = np.vstack([np.zeros((1, top.shape[1]), dtype=bool), top[:-1]])
     changed = (top != prev).sum(axis=1)
     prev_ok = np.concatenate([[False], valid[:-1]])
 
@@ -758,8 +728,7 @@ def ic_decay(
     horizons: Sequence[int] = (1, 5, 10, 21, 42, 63),
     method: str = "spearman",
 ) -> pd.DataFrame:
-    """
-    IC as a function of forward horizon (IC decay curve).
+    """IC as a function of forward horizon (IC decay curve).
 
     A factor whose IC at horizon 5 is almost as high as at horizon 1 is
     likely capturing a persistent style exposure. One that decays quickly
@@ -779,8 +748,8 @@ def ic_decay(
     """
     rows = []
     for h in horizons:
-        ic  = information_coefficient(factor, forward_returns(returns, h), method=method)
-        row = ic_summary(ic, horizon=h)    # overlap-adjusted t-stat / p-value
+        ic = information_coefficient(factor, forward_returns(returns, h), method=method)
+        row = ic_summary(ic, horizon=h)  # overlap-adjusted t-stat / p-value
         row["horizon"] = h
         rows.append(row)
     return pd.DataFrame(rows).set_index("horizon")
@@ -793,8 +762,7 @@ def validate_factor(
     n_quantiles: int = 5,
     horizons: Sequence[int] = (1, 5, 21),
 ) -> dict:
-    """
-    Full factor report: IC summary, IC decay, quantile returns, turnover.
+    """Full factor report: IC summary, IC decay, quantile returns, turnover.
 
     One-stop function that assembles the standard factor scorecard.
 
@@ -813,17 +781,17 @@ def validate_factor(
             ``quantile_returns_mean``, ``turnover_mean``.
     """
     fwd_1d = returns.shift(-1)
-    ic_s   = information_coefficient(factor, fwd_1d)
-    qr     = quantile_returns(factor, returns, n_quantiles=n_quantiles, horizon=1)
-    to     = factor_turnover(factor, n_quantiles=n_quantiles)
-    decay  = ic_decay(factor, returns, horizons=horizons)
+    ic_s = information_coefficient(factor, fwd_1d)
+    qr = quantile_returns(factor, returns, n_quantiles=n_quantiles, horizon=1)
+    to = factor_turnover(factor, n_quantiles=n_quantiles)
+    decay = ic_decay(factor, returns, horizons=horizons)
 
     return {
-        "ic_series"           : ic_s,
-        "ic_summary"          : ic_summary(ic_s),
-        "ic_decay"            : decay,
+        "ic_series": ic_s,
+        "ic_summary": ic_summary(ic_s),
+        "ic_decay": decay,
         "quantile_returns_mean": qr.mean(),
-        "turnover_mean"       : to.mean(),
+        "turnover_mean": to.mean(),
     }
 
 
@@ -833,8 +801,7 @@ def split_dates(
     val_end: str,
     horizon: int = 0,
 ) -> dict[str, pd.DatetimeIndex]:
-    """
-    Date sets for train / val / test, purged so no forward-return window crosses a boundary.
+    """Date sets for train / val / test, purged so no forward-return window crosses a boundary.
 
     An IC dated ``t`` is computed against returns up to ``t + horizon``. Without a
     purge, the last ``horizon`` ICs of the train split are partly determined by
@@ -856,8 +823,8 @@ def split_dates(
 
     parts = {
         "train": idx[idx <= t_end],
-        "val"  : idx[(idx > t_end) & (idx <= v_end)],
-        "test" : idx[idx > v_end],
+        "val": idx[(idx > t_end) & (idx <= v_end)],
+        "test": idx[idx > v_end],
     }
     return {k: v[: max(len(v) - horizon, 0)] for k, v in parts.items()}
 
@@ -868,8 +835,7 @@ def ic_by_split(
     horizon: int = 1,
     min_obs: int = 60,
 ) -> pd.DataFrame:
-    """
-    IC scorecard per factor and per split (the stability check).
+    """IC scorecard per factor and per split (the stability check).
 
     A factor that works only in one split is a regime bet, not a signal. This
     puts every factor's mean IC, its overlap-adjusted standard error and t-stat
@@ -906,8 +872,7 @@ def quantile_spread_summary(
     top: str | None = None,
     bottom: str | None = None,
 ) -> dict:
-    """
-    Long-short spread and monotonicity of a quantile-return table.
+    """Long-short spread and monotonicity of a quantile-return table.
 
     A good factor is not just "Q5 beats Q1": the middle quantiles should sit in
     between. ``monotonicity`` is the Spearman correlation between quantile number
@@ -919,26 +884,26 @@ def quantile_spread_summary(
         qr (pd.DataFrame): Output of ``quantile_returns`` (dates x Q1..Qn).
         horizon (int, optional): Horizon used to build ``qr``; drives the
             Newey-West correction of the spread's t-stat. Defaults to 1.
-        top, bottom (str | None, optional): Columns to difference. Default to the
-            last and first column.
+        top (str | None, optional): Top quantile column name. Defaults to last column.
+        bottom (str | None, optional): Bottom quantile column name. Defaults to first column.
 
     Returns:
         dict: ``spread`` (mean top-minus-bottom, annualised), ``t_stat``
             (overlap-adjusted), ``monotonicity``, ``n_days``.
     """
-    top    = top or qr.columns[-1]
+    top = top or qr.columns[-1]
     bottom = bottom or qr.columns[0]
     spread = (qr[top] - qr[bottom]).dropna()
 
-    se   = _newey_west_se(spread.to_numpy(), lags=max(int(horizon) - 1, 0))
+    se = _newey_west_se(spread.to_numpy(), lags=max(int(horizon) - 1, 0))
     mean = float(spread.mean()) if len(spread) else np.nan
     mono = scipy_stats.spearmanr(np.arange(qr.shape[1]), qr.mean().to_numpy())[0]
 
     return {
-        "spread"      : mean,
-        "t_stat"      : mean / se if np.isfinite(se) and se > 0 else np.nan,
+        "spread": mean,
+        "t_stat": mean / se if np.isfinite(se) and se > 0 else np.nan,
         "monotonicity": float(mono),
-        "n_days"      : len(spread),
+        "n_days": len(spread),
     }
 
 
@@ -950,8 +915,7 @@ def lookahead_check(
     cut: str | pd.Timestamp | None = None,
     atol: float = 1e-12,
 ) -> pd.DataFrame:
-    """
-    Empirical look-ahead test for factor builders.
+    """Empirical look-ahead test for factor builders.
 
     Every factor must satisfy: its value at date ``t`` depends only on data up
     to ``t``. This checks it directly. Each builder is run twice, on the full
@@ -963,7 +927,8 @@ def lookahead_check(
     Args:
         builders (dict[str, Callable]): Name -> ``fn(prices, returns, volume)``
             returning a dates x tickers factor DataFrame.
-        prices, returns (pd.DataFrame): Full-sample panels.
+        prices (pd.DataFrame): Full-sample close prices panel.
+        returns (pd.DataFrame): Full-sample log returns panel.
         volume (pd.DataFrame | None, optional): Volume panel passed through to
             builders (may be None). Defaults to None.
         cut (str | pd.Timestamp | None, optional): Truncation date. Defaults to
@@ -986,21 +951,24 @@ def lookahead_check(
         part = fn(p_cut, r_cut, v_cut)
         both = full.notna() & part.notna()
         diff = (full - part).where(both).abs().to_numpy()
-        rows.append({
-            "factor"         : name,
-            "max_abs_diff"   : float(np.nanmax(diff)) if both.to_numpy().any() else np.nan,
-            "nan_mismatch"   : int((full.notna() != part.reindex_like(full).notna()).sum().sum()),
-            "compared_cells" : int(both.sum().sum()),
-        })
+        rows.append(
+            {
+                "factor": name,
+                "max_abs_diff": float(np.nanmax(diff)) if both.to_numpy().any() else np.nan,
+                "nan_mismatch": int((full.notna() != part.reindex_like(full).notna()).sum().sum()),
+                "compared_cells": int(both.sum().sum()),
+            }
+        )
 
     out = pd.DataFrame(rows).set_index("factor")
     out["causal"] = (out["max_abs_diff"] <= atol) & (out["nan_mismatch"] == 0)
     return out
 
 
-# ═══════════════════════════════════════════════════════════════
+# ///////////////////////////////////////////
 # Combiners
-# ═══════════════════════════════════════════════════════════════
+# ///////////////////////////////////////////
+
 
 def _winsorized_zscore(panel: pd.DataFrame, q: float = 0.01) -> pd.DataFrame:
     """Clips each row at its own ``q`` / ``1 - q`` quantiles, then z-scores it (mean 0, std 1)."""
@@ -1016,8 +984,7 @@ def combine_factors(
     skipna: bool = False,
     winsor_q: float = 0.01,
 ) -> pd.DataFrame:
-    """
-    Linearly combines multiple single-factor DataFrames into a composite alpha.
+    """Linearly combines multiple single-factor DataFrames into a composite alpha.
 
     Raw factor levels are incomparable (vol is negative and in std units;
     momentum is in log-return units; size is in log-dollar units). Rank-
@@ -1061,7 +1028,9 @@ def combine_factors(
         weights = {k: 1.0 for k in factors}
 
     if set(weights) != set(factors):
-        raise ValueError(f"weights and factors must have the same keys: {sorted(set(weights) ^ set(factors))}")
+        raise ValueError(
+            f"weights and factors must have the same keys: {sorted(set(weights) ^ set(factors))}"
+        )
     total = sum(abs(v) for v in weights.values())
     if total == 0:
         raise ValueError("all weights are zero: there is nothing to combine")
@@ -1090,8 +1059,7 @@ def ic_weights(
     floor: float = 0.0,
     signed: bool = False,
 ) -> dict[str, float]:
-    """
-    Turns per-factor mean IC into composite weights (``combine_factors``).
+    """Turns per-factor mean IC into composite weights (``combine_factors``).
 
     Estimate the ICs on the TRAIN window only. A weight fitted on the same period it is
     judged on is in-sample, so the composite's train numbers are optimistic by construction
@@ -1125,8 +1093,7 @@ def factor_correlation_matrix(
     factors: dict[str, pd.DataFrame],
     method: str = "spearman",
 ) -> pd.DataFrame:
-    """
-    Average daily cross-sectional rank correlation between factor pairs.
+    """Average daily cross-sectional rank correlation between factor pairs.
 
     Highly correlated factors carry redundant information — combining them
     does not diversify the composite. Orthogonal factors (low pairwise
@@ -1141,13 +1108,13 @@ def factor_correlation_matrix(
         pd.DataFrame: Square matrix (factors x factors) of average pairwise
             IC between each factor pair.
     """
-    names   = list(factors.keys())
-    mat     = pd.DataFrame(np.eye(len(names)), index=names, columns=names)
+    names = list(factors.keys())
+    mat = pd.DataFrame(np.eye(len(names)), index=names, columns=names)
 
     for i, n1 in enumerate(names):
-        for n2 in names[i + 1:]:
+        for n2 in names[i + 1 :]:
             daily = _rowwise_corr(factors[n1], factors[n2], method=method)
-            avg   = float(daily.mean()) if len(daily) else np.nan
+            avg = float(daily.mean()) if len(daily) else np.nan
             mat.loc[n1, n2] = avg
             mat.loc[n2, n1] = avg
 

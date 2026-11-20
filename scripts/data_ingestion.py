@@ -1,21 +1,20 @@
-"""
-Data Infrastructure & Environment Setup 
+"""Data Infrastructure & Environment Setup.
 
 Fetches, validates, and caches OHLCV data for the entire stock universe.
-
 """
 
 from __future__ import annotations
+
+import logging
 import sys
 import time
-import logging
 from pathlib import Path
 
 import pandas as pd
 import yfinance as yf
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "src"))
-from src.config.config import RAW_DIR, UNIVERSE, START_DATE, END_DATE
+from src.config.config import END_DATE, RAW_DIR, START_DATE, UNIVERSE
 
 logging.basicConfig(level=logging.INFO, format="%(asctime)s | %(levelname)s | %(message)s")
 log = logging.getLogger(__name__)
@@ -24,14 +23,9 @@ CACHE_DIR = RAW_DIR
 
 
 def fetch_ohlcv(
-    ticker: str,
-    start: str, 
-    end: str, 
-    max_retries: int = 3, 
-    backoff: float = 2.0
+    ticker: str, start: str, end: str, max_retries: int = 3, backoff: float = 2.0
 ) -> pd.DataFrame:
-    """
-    Fetches adjusted OHLCV data for a single ticker with retry and backoff mechanisms.
+    """Fetches adjusted OHLCV data for a single ticker with retry and backoff mechanisms.
 
     Args:
         ticker (str): The stock ticker symbol.
@@ -58,19 +52,16 @@ def fetch_ohlcv(
             df["ticker"] = ticker
             return df
         except Exception as e:
-            wait = backoff ** attempt
-            log.warning(f"[{ticker}] attempt {attempt}/{max_retries} failed ({e}); retry in {wait:.1f}s")
+            wait = backoff**attempt
+            log.warning(
+                f"[{ticker}] attempt {attempt}/{max_retries} failed ({e}); retry in {wait:.1f}s"
+            )
             time.sleep(wait)
     raise RuntimeError(f"Failed to fetch {ticker} after {max_retries} attempts")
 
 
-def fetch_universe(
-    tickers: list[str], 
-    start: str, 
-    end: str
-) -> dict[str, pd.DataFrame]:
-    """
-    Fetches and caches OHLCV data for a list of tickers.
+def fetch_universe(tickers: list[str], start: str, end: str) -> dict[str, pd.DataFrame]:
+    """Fetches and caches OHLCV data for a list of tickers.
 
     Skips fetching if the data for a ticker is already cached locally.
 
@@ -80,7 +71,8 @@ def fetch_universe(
         end (str): The end date for fetching data.
 
     Returns:
-        dict[str, pd.DataFrame]: A dictionary mapping each ticker symbol to its corresponding pandas DataFrame.
+        dict[str, pd.DataFrame]: A dictionary mapping each ticker symbol to its
+            corresponding pandas DataFrame.
     """
     out = {}
     for t in tickers:
@@ -98,26 +90,26 @@ def fetch_universe(
                 log.info(f"[{t}] loaded from cache")
                 out[t] = df
                 continue
-        
+
         log.info(f"[{t}] fetching from Yahoo Finance...")
 
         df = fetch_ohlcv(t, start, end)
         df.to_parquet(cache_path)
         out[t] = df
-    
+
     return out
 
 
 def validate(df: pd.DataFrame, ticker: str) -> dict:
-    """
-    Validates the data quality for missing trading days and outlier price jumps.
+    """Validates the data quality for missing trading days and outlier price jumps.
 
     Args:
         df (pd.DataFrame): The pandas DataFrame containing the OHLCV data.
         ticker (str): The stock ticker symbol being validated.
 
     Returns:
-        dict: A dictionary containing validation metrics (missing_days, missing_pct, extreme_jump_days).
+        dict: A dictionary containing validation metrics (missing_days,
+            missing_pct, extreme_jump_days).
     """
     issues = {}
     full_range = pd.bdate_range(df.index.min(), df.index.max())

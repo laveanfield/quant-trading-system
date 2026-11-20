@@ -1,15 +1,11 @@
-"""
-Reusable statistical functions.
-
-"""
+"""Reusable statistical functions."""
 
 import numpy as np
 from statsmodels.tsa.stattools import acf, adfuller
 
 
 def simple_return(prices: np.ndarray) -> np.ndarray:
-    """
-    Calculates simple returns from a price series.
+    """Calculates simple returns from a price series.
 
     Formula: R_t = P_t / P_{t-1} - 1
 
@@ -23,8 +19,7 @@ def simple_return(prices: np.ndarray) -> np.ndarray:
 
 
 def log_return(prices: np.ndarray) -> np.ndarray:
-    """
-    Calculates logarithmic returns from a price series.
+    """Calculates logarithmic returns from a price series.
 
     Formula: r_t = ln(P_t / P_{t-1})
 
@@ -37,13 +32,8 @@ def log_return(prices: np.ndarray) -> np.ndarray:
     return np.log(prices[1:] / prices[:-1])
 
 
-def volatility(
-    returns: np.ndarray,
-    annualize: bool = False,
-    periods_per_year: int = 252
-) -> float:
-    """
-    Calculates the standard deviation of returns (volatility).
+def volatility(returns: np.ndarray, annualize: bool = False, periods_per_year: int = 252) -> float:
+    """Calculates the standard deviation of returns (volatility).
 
     Formula: sigma = std(r).
 
@@ -58,18 +48,14 @@ def volatility(
     sigma = returns.std(ddof=1)
     if annualize:
         sigma *= np.sqrt(periods_per_year)
-    
+
     return sigma
 
 
 def sharpe_ratio(
-    returns: np.ndarray,
-    rf: float = 0.0,
-    annualize: bool = True,
-    periods_per_year: int = 252
+    returns: np.ndarray, rf: float = 0.0, annualize: bool = True, periods_per_year: int = 252
 ) -> float:
-    """
-    Calculates the Sharpe ratio.
+    """Calculates the Sharpe ratio.
 
     Formula: SR = (mean(r) - rf) / std(r).
 
@@ -89,15 +75,11 @@ def sharpe_ratio(
 
 
 def sortino_ratio(
-    returns: np.ndarray,
-    target: float = 0.0,
-    annualize: bool = True,
-    periods_per_year: int = 252
+    returns: np.ndarray, target: float = 0.0, annualize: bool = True, periods_per_year: int = 252
 ) -> float:
-    """
-    Calculates the Sortino ratio.
+    """Calculates the Sortino ratio.
 
-    Similar to the Sharpe ratio, but the denominator penalizes only downside deviation 
+    Similar to the Sharpe ratio, but the denominator penalizes only downside deviation
     (returns below the target threshold).
 
     Args:
@@ -111,15 +93,14 @@ def sortino_ratio(
     """
     excess = returns - target
     downside = np.minimum(excess, 0)
-    dd = np.sqrt((downside ** 2).mean())
+    dd = np.sqrt((downside**2).mean())
     sr = excess.mean() / dd
 
     return sr * np.sqrt(periods_per_year) if annualize else sr
 
 
 def max_drawdown(prices: np.ndarray) -> float:
-    """
-    Calculates the Maximum Drawdown (MDD).
+    """Calculates the Maximum Drawdown (MDD).
 
     Formula: MDD = min_t[(P_t - Peak_t) / Peak_t], where Peak_t = max_{s<=t} P_s.
 
@@ -134,8 +115,7 @@ def max_drawdown(prices: np.ndarray) -> float:
 
 
 def autocorr(x: np.ndarray, lag: int) -> float:
-    """
-    Calculates the autocorrelation for a given lag.
+    """Calculates the autocorrelation for a given lag.
 
     Formula: ACF(k) = Corr(x_t, x_{t-k})
 
@@ -156,28 +136,27 @@ def autocorr(x: np.ndarray, lag: int) -> float:
 
 
 def adf_regression_stat(
-    x: np.ndarray,
-    maxlag: int | None = None,
-    regression: str = "c",
-    autolag: str = "AIC"
+    x: np.ndarray, maxlag: int | None = None, regression: str = "c", autolag: str = "AIC"
 ) -> dict:
-    """
-    Perform the Augmented Dickey-Fuller test.
+    """Perform the Augmented Dickey-Fuller test.
 
     Args:
         x (np.ndarray): The input time series array to test for stationarity.
-        maxlag(int | None): Maximum number of lagged differences to include in the regression. 
+        maxlag(int | None): Maximum number of lagged differences to include in the regression.
             If None, the default value from `statsmodels` is used.
         regression(str): Deterministic terms included in the regression. Supported values include:
                 - "c": Constant only.
                 - "ct": Constant and linear trend.
                 - "ctt": Constant, linear, and quadratic trend.
                 - "n": No constant or trend.
-        autolag(str): Method used to automatically select the lag length. Common options are 
+        autolag(str): Method used to automatically select the lag length. Common options are
             "AIC", "BIC", "t-stat", or None.
 
     Returns:
-        float: The t-statistic of the lagged coefficient (beta).
+        dict: ADF test statistics, p-value, used lag, observations, and critical values.
+
+    Raises:
+        ValueError: If ``x`` is not 1-D or contains non-finite values.
     """
     if x.ndim != 1:
         raise ValueError("x must be a one-dimensional array")
@@ -193,13 +172,12 @@ def adf_regression_stat(
         "used_lag": int(result[2]),
         "n_obs": int(result[3]),
         "critical_values": result[4],
-        "ic_best": float(result[5]) if len(result) > 5 else None
+        "ic_best": float(result[5]) if len(result) > 5 else None,
     }
 
 
 def arch_lm_test(x: np.ndarray, lags: int = 10) -> dict:
-    """
-    Engle's ARCH Lagrange-Multiplier test for conditional heteroskedasticity.
+    """Engle's ARCH Lagrange-Multiplier test for conditional heteroskedasticity.
 
     Regresses the squared series on its own lags. A small p-value means today's
     squared deviation is predictable from recent ones, i.e. volatility clustering
@@ -226,8 +204,7 @@ def arch_lm_test(x: np.ndarray, lags: int = 10) -> dict:
 
 
 def ljung_box_test(x: np.ndarray, lags: int = 10) -> dict:
-    """
-    Ljung-Box portmanteau test for autocorrelation up to `lags`.
+    """Ljung-Box portmanteau test for autocorrelation up to `lags`.
 
     Run it on the return to check weak-form efficiency (expect a large p-value)
     and on the squared return to check volatility clustering (expect a tiny one).
@@ -251,8 +228,7 @@ def ljung_box_test(x: np.ndarray, lags: int = 10) -> dict:
 
 
 def jarque_bera_test(x: np.ndarray) -> dict:
-    """
-    Jarque-Bera normality test based on skewness and excess kurtosis.
+    """Jarque-Bera normality test based on skewness and excess kurtosis.
 
     Args:
         x (np.ndarray): The input series.
