@@ -1040,14 +1040,14 @@ def fold_metrics(
         pos_col = 1 if 1 in classes else classes[-1]
         col_idx = list(classes).index(pos_col)
         prob_pos = y_prob[:, col_idx]
+        from scipy.stats import spearmanr
+
         with warnings.catch_warnings():
             warnings.simplefilter("ignore")
             metrics["roc_auc"] = float(roc_auc_score(y_true, prob_pos))
             metrics["avg_precision"] = float(average_precision_score(y_true, prob_pos))
-        # IC: spearman between P(up) and binary label (equivalent to rank IC)
-        from scipy.stats import spearmanr
-
-        ic, _ = spearmanr(prob_pos, y_true)
+            # IC: spearman between P(up) and binary label (equivalent to rank IC)
+            ic, _ = spearmanr(prob_pos, y_true)
         metrics["ic_prob"] = float(ic)
     else:
         # Multi-class: macro OvR AUC

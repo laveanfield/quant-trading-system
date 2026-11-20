@@ -411,7 +411,8 @@ class TestPortfolioDiagnostics:
     """Quantile returns, turnover, long-short spread va bao cao tong hop."""
 
     @pytest.fixture(scope="class")
-    def wide(self):
+    @classmethod
+    def wide(cls):
         return _sample_panel(k=20)
 
     def test_quantile_returns_monotonic_for_perfect_factor(self, wide):

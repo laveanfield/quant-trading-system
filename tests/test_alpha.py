@@ -150,7 +150,8 @@ class TestFeatureBuilder:
     """Panel feature (date, ticker), nhan qua."""
 
     @pytest.fixture(scope="class")
-    def panel(self, market):
+    @classmethod
+    def panel(cls, market):
         prices, rets, volume = market
         return A.FeatureBuilder(windows=SMALL_WINDOWS, scale_window=40).build(prices, rets, volume)
 
@@ -402,7 +403,8 @@ class TestTraining:
     """Fit / danh gia mot fold, chay walk-forward cho nhieu mo hinh, tune tren 1 fold."""
 
     @pytest.fixture(scope="class")
-    def split(self, planted):
+    @classmethod
+    def split(cls, planted):
         X, y, _ = planted
         d = X.index.get_level_values("date")
         tr, va = (
@@ -487,7 +489,8 @@ class TestOutOfSample:
     """Diem out-of-sample cho MOI dong cua ngay val, tune theo nhieu fold."""
 
     @pytest.fixture(scope="class")
-    def predicted(self, planted):
+    @classmethod
+    def predicted(cls, planted):
         X, y, rets = planted
         return A.walk_forward_predict(
             X,
