@@ -151,9 +151,9 @@ from src.factors.factors import (
 DEFAULT_LABEL_HORIZON = 21
 
 
-# ═══════════════════════════════════════════════════════════════
+# ///////////////////////////////////////////
 # Feature engineering
-# ═══════════════════════════════════════════════════════════════
+# ///////////////////////////////////////////
 
 
 class FeatureBuilder:
@@ -278,8 +278,6 @@ class FeatureBuilder:
         self.n_jobs = n_jobs
         self._make_scaler()  # a bad window / clip / n_jobs fails here, not half-way through build()
 
-    # ── public ───────────────────────────────────────────────
-
     def build(
         self,
         prices: pd.DataFrame,
@@ -305,36 +303,36 @@ class FeatureBuilder:
 
         frames: list[pd.DataFrame] = []
 
-        # --- technical indicators (per-ticker, then stack) ---
+        # technical indicators (per-ticker, then stack)
         frames.append(self._technical(prices, returns, tickers))
 
-        # --- rolling moments ---
+        # rolling moments
         frames.append(self._rolling_moments(returns, tickers))
 
-        # --- factor scores (cross-sectional, already panel-level) ---
+        # factor scores (cross-sectional, already panel-level)
         frames.append(self._factor_scores(prices, returns, tickers, volume))
 
-        # --- volume features (optional) ---
+        # volume features (optional)
         if volume is not None:
             frames.append(self._volume_features(volume, returns, tickers))
 
-        # --- merge the per-ticker feature frames on (date, ticker) ---
+        # merge the per-ticker feature frames on (date, ticker)
         panel = frames[0]
         for f in frames[1:]:
             panel = panel.join(f, how="outer")
 
-        # --- clip flag: any per-ticker feature at the bound (before regime / rank columns) ---
+        # clip flag: any per-ticker feature at the bound (before regime / rank columns)
         if self.clip is not None:
             has_data = panel.notna().any(axis=1)
             hit = (panel.abs() >= self.clip).any(axis=1)
             panel["was_clipped"] = hit.astype(float).where(has_data)
 
-        # --- market regime features: one value per date, broadcast to every ticker ---
+        # market regime features: one value per date, broadcast to every ticker
         regime = self._regime_features(returns, tickers)
         if not regime.empty:
             panel = panel.join(regime, how="left")
 
-        # --- cross-sectional rank features (after stacking) ---
+        # cross-sectional rank features (after stacking)
         panel = self._add_cs_ranks(panel)
 
         return panel.dropna(how="all")
@@ -364,8 +362,6 @@ class FeatureBuilder:
         )
         return out
 
-    # ── technical ────────────────────────────────────────────
-
     def _technical(
         self,
         prices: pd.DataFrame,
@@ -386,10 +382,11 @@ class FeatureBuilder:
                 feats[f"rsi_{w_name}"] = self._rsi(r, window=w)
 
             # MACD: difference of two EMAs, normalised by price
+            p_safe = p.replace(0, np.nan)
             for fast, slow in ((12, 26), (5, 21)):
                 ema_fast = p.ewm(span=fast, adjust=False).mean()
                 ema_slow = p.ewm(span=slow, adjust=False).mean()
-                feats[f"macd_{fast}_{slow}"] = (ema_fast - ema_slow) / p
+                feats[f"macd_{fast}_{slow}"] = (ema_fast - ema_slow) / p_safe
 
             # Bollinger %B  (position within the band)
             for w_name, w in self.windows.items():
@@ -537,19 +534,17 @@ class FeatureBuilder:
             log_v = np.log(v.replace(0, np.nan))
             for w_name, w in self.windows.items():
                 roll = log_v.rolling(w, min_periods=w)
-                feats[f"vol_trend_{w_name}"] = (log_v - roll.mean()) / roll.std()
+                std = roll.std()
+                feats[f"vol_trend_{w_name}"] = (log_v - roll.mean()) / std.where(std > 0)
 
             # Volume ratio: 5d / 63d
-            feats["vol_ratio_5_63"] = (
-                v.rolling(5, min_periods=5).mean()
-                / v.rolling(63, min_periods=63).mean().replace(0, np.nan)
-            ).apply(np.log)
+            v_ma5 = v.rolling(5, min_periods=5).mean().replace(0, np.nan)
+            v_ma63 = v.rolling(63, min_periods=63).mean().replace(0, np.nan)
+            feats["vol_ratio_5_63"] = np.log(v_ma5 / v_ma63)
 
             # Price-volume divergence: momentum with shrinking volume is weaker
             mom_5 = r.rolling(5, min_periods=5).sum()
-            v_ma5 = v.rolling(5, min_periods=5).mean()
-            v_ma63 = v.rolling(63, min_periods=63).mean().replace(0, np.nan)
-            feats["pv_divergence"] = mom_5 * np.log(v_ma5 / v_ma63)
+            feats["pv_divergence"] = mom_5 * feats["vol_ratio_5_63"]
 
             df_ticker = pd.DataFrame(feats, index=v.index)
             blocks.append(self._with_ticker(self._scale(df_ticker), ticker))
@@ -704,9 +699,9 @@ class FeatureBuilder:
         return panel.join(rank_df, how="left")
 
 
-# ═══════════════════════════════════════════════════════════════
+# ///////////////////////////////////////////
 # Label construction
-# ═══════════════════════════════════════════════════════════════
+# ///////////////////////////////////////////
 
 
 class LabelBuilder:
@@ -769,6 +764,7 @@ class LabelBuilder:
             labels = pd.DataFrame(np.nan, index=fwd.index, columns=fwd.columns)
             labels = labels.mask(ranks.le(k, axis=0), 0.0)
             labels = labels.mask(ranks.gt(n_valid.sub(k, axis=0), axis=0), 1.0)
+            labels = labels.where(n_valid >= 2, axis=0)
 
         elif self.mode == "tertile":
 
@@ -793,9 +789,9 @@ class LabelBuilder:
         return stacked
 
 
-# ═══════════════════════════════════════════════════════════════
+# ///////////////////////////////////////////
 # Walk-forward cross-validation
-# ═══════════════════════════════════════════════════════════════
+# ///////////////////////////////////////////
 
 
 class WalkForwardCV:
@@ -940,9 +936,9 @@ class WalkForwardCV:
         return pd.DataFrame(rows).set_index("fold") if rows else pd.DataFrame()
 
 
-# ═══════════════════════════════════════════════════════════════
+# ///////////////////////////////////////////
 # Model catalogue
-# ═══════════════════════════════════════════════════════════════
+# ///////////////////////////////////////////
 
 
 def default_models(random_state: int = 42) -> dict[str, BaseEstimator]:
@@ -1005,9 +1001,9 @@ def default_models(random_state: int = 42) -> dict[str, BaseEstimator]:
     return models
 
 
-# ═══════════════════════════════════════════════════════════════
+# ///////////////////////////////////////////
 # Metrics
-# ═══════════════════════════════════════════════════════════════
+# ///////////////////////////////////////////
 
 
 def fold_metrics(
@@ -1106,9 +1102,9 @@ def feature_importance_df(
     return df
 
 
-# ═══════════════════════════════════════════════════════════════
+# ///////////////////////////////////////////
 # Model trainer
-# ═══════════════════════════════════════════════════════════════
+# ///////////////////////////////////////////
 
 
 class ModelTrainer:
@@ -1200,9 +1196,9 @@ class ModelTrainer:
         }
 
 
-# ═══════════════════════════════════════════════════════════════
+# ///////////////////////////////////////////
 # Walk-forward validation runner
-# ═══════════════════════════════════════════════════════════════
+# ///////////////////////////////////////////
 
 
 def walk_forward_validate(
@@ -1317,9 +1313,9 @@ def walk_forward_validate(
     return out
 
 
-# ═══════════════════════════════════════════════════════════════
+# ///////////////////////////////////////////
 # Hyperparameter tuning
-# ═══════════════════════════════════════════════════════════════
+# ///////////////////////////////////////////
 
 _PARAM_GRIDS: dict[str, list[dict]] = {
     "logistic_regression": [
@@ -1435,9 +1431,9 @@ def tune_hyperparameters(
     }
 
 
-# ═══════════════════════════════════════════════════════════════
+# ///////////////////////////////////////////
 # Out-of-sample prediction: the score panel
-# ═══════════════════════════════════════════════════════════════
+# ///////////////////////////////////////////
 #
 # Ported from teammate A's ``validation.py`` / ``models.py`` (walk_forward_predict,
 # grid_search_wf, oos_permutation_importance) and adapted to this module's
@@ -1940,9 +1936,9 @@ def horizon_scan(
     return pd.DataFrame(rows).set_index(["horizon", "model"])
 
 
-# ═══════════════════════════════════════════════════════════════
+# ///////////////////////////////////////////
 # Convenience: build everything from raw data
-# ═══════════════════════════════════════════════════════════════
+# ///////////////////////////////////////////
 
 
 def build_ml_dataset(
