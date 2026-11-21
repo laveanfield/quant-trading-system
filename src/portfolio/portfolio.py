@@ -45,9 +45,9 @@ from typing import Callable
 
 import numpy as np
 import pandas as pd
-import statsmodels.api as sm
 from scipy.optimize import minimize
 from sklearn.covariance import LedoitWolf
+from statsmodels.regression.linear_model import OLS
 
 from src.config.config import PROCESSED_DIR, TRADING_DAYS_PER_YEAR, TRAIN_END, VAL_END
 from src.evaluation import signal_eval as se
@@ -1049,9 +1049,7 @@ def paired_edge(
         }
 
     diff = scale * both["a"] - both["b"]
-    fit = sm.OLS(diff.to_numpy(), np.ones(len(diff))).fit(
-        cov_type="HAC", cov_kwds={"maxlags": lags}
-    )
+    fit = OLS(diff.to_numpy(), np.ones(len(diff))).fit(cov_type="HAC", cov_kwds={"maxlags": lags})
 
     return {
         "scale": float(scale),

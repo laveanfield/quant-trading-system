@@ -130,6 +130,8 @@ def save_signal(
     folder = _directory(directory)
     folder.mkdir(parents=True, exist_ok=True)
     slug = slugify(name)
+    if slug == Path(SELECTION_FILE).stem:
+        raise ValueError(f"signal name {name!r} is reserved for {SELECTION_FILE}")
     meta_path, data_path = folder / f"{slug}.json", folder / f"{slug}.parquet"
     if meta_path.exists():
         previous = json.loads(meta_path.read_text(encoding="utf-8")).get("name")

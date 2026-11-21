@@ -27,10 +27,13 @@ differences: IC significance reuses ``factors.ic_summary`` (Newey-West with ``h 
 
 from __future__ import annotations
 
+import warnings
+
 import numpy as np
 import pandas as pd
-import statsmodels.api as sm
 from scipy import stats as scipy_stats
+from statsmodels.regression.linear_model import OLS
+from statsmodels.tools import add_constant
 
 from src.analysis.stats import max_drawdown
 from src.config.config import TRADING_DAYS_PER_YEAR, TRAIN_END, VAL_END
@@ -42,10 +45,15 @@ from src.factors.factors import forward_returns, ic_summary, information_coeffic
 
 
 def _hold_between_rebalances(weights: pd.DataFrame, rebalance: int) -> pd.DataFrame:
-    """Keeps weights fixed between rebalance dates (every ``rebalance`` rows)."""
+    """Keeps weights fixed between rebalance dates (every ``rebalance`` rows from first active)."""
     if rebalance <= 1:
         return weights
-    keep = np.arange(len(weights)) % rebalance == 0
+    active = weights.ne(0.0).any(axis=1)
+    if not active.any():
+        return weights
+    origin = int(np.flatnonzero(active.to_numpy())[0])
+    pos = np.arange(len(weights)) - origin
+    keep = (pos >= 0) & (pos % rebalance == 0)
     held = weights.where(pd.Series(keep, index=weights.index), axis=0)
 
     return held.ffill().fillna(0.0)
@@ -66,7 +74,13 @@ def long_short_weights(score: pd.DataFrame, q: float = 0.2, rebalance: int = 1) 
 
     Returns:
         pd.DataFrame: Target weights, same shape as ``score``.
+
+    Raises:
+        ValueError: If ``q`` is not in ``(0, 0.5]``.
     """
+    if not 0 < q <= 0.5:
+        raise ValueError(f"q must be in (0, 0.5], got {q}")
+
     pct = score.rank(axis=1, pct=True)
     long = (pct > 1 - q).astype(float)
     short = (pct <= q).astype(float)
@@ -74,6 +88,8 @@ def long_short_weights(score: pd.DataFrame, q: float = 0.2, rebalance: int = 1) 
     w = long.div(long.sum(axis=1).replace(0, np.nan), axis=0).fillna(0.0) - short.div(
         short.sum(axis=1).replace(0, np.nan), axis=0
     ).fillna(0.0)
+    has_both = (long.sum(axis=1) > 0) & (short.sum(axis=1) > 0)
+    w = w.where(has_both, 0.0)
 
     return _hold_between_rebalances(w, rebalance)
 
@@ -250,8 +266,12 @@ def sharpe_ci(
         starts = rng.integers(0, T - block + 1, size=(n_boot, n_blocks))
         idx = (starts[..., None] + np.arange(block)).reshape(n_boot, -1)[:, :T]
         sample = x[idx]
-        boot = sample.mean(axis=1) / sample.std(axis=1, ddof=1) * ann
-        out["boot_lo"], out["boot_hi"] = np.quantile(boot, [alpha / 2, 1 - alpha / 2])
+        sd = sample.std(axis=1, ddof=1)
+        boot = np.where(sd > 0, sample.mean(axis=1) / np.where(sd > 0, sd, 1.0) * ann, np.nan)
+        if np.isfinite(boot).any():
+            out["boot_lo"], out["boot_hi"] = np.nanquantile(boot, [alpha / 2, 1 - alpha / 2])
+        else:
+            out["boot_lo"], out["boot_hi"] = np.nan, np.nan
 
     return out
 
@@ -285,17 +305,20 @@ def capm_alpha(
         dict: ``beta``, ``alpha_ann`` and ``alpha_t_nw``; NaN with fewer than 30 common days.
     """
     d = pd.concat([r, market], axis=1, join="inner").dropna()
-    if len(d) < 30:
+    if len(d) < 30 or d.iloc[:, 1].std(ddof=1) == 0:
         return {"beta": np.nan, "alpha_ann": np.nan, "alpha_t_nw": np.nan}
 
-    fit = sm.OLS(d.iloc[:, 0].to_numpy(), sm.add_constant(d.iloc[:, 1].to_numpy())).fit(
-        cov_type="HAC", cov_kwds={"maxlags": lags}
-    )
+    with warnings.catch_warnings():
+        warnings.simplefilter("ignore", RuntimeWarning)
+        fit = OLS(d.iloc[:, 0].to_numpy(), add_constant(d.iloc[:, 1].to_numpy())).fit(
+            cov_type="HAC", cov_kwds={"maxlags": lags}
+        )
+        tval = float(fit.tvalues[0])
 
     return {
         "beta": float(fit.params[1]),
         "alpha_ann": float(fit.params[0]) * periods_per_year,
-        "alpha_t_nw": float(fit.tvalues[0]),
+        "alpha_t_nw": tval,
     }
 
 
@@ -349,6 +372,7 @@ def portfolio_stats(
             ``alpha_ann``, ``alpha_t_nw``.
     """
     net = net_returns(gross, turnover_series, cost_bps)
+    traded = turnover_series.shift(1).reindex(gross.index).fillna(0.0)
     ci = sharpe_ci(gross, periods_per_year=periods_per_year)
     capm = (
         capm_alpha(gross, market, periods_per_year=periods_per_year) if market is not None else {}
@@ -361,7 +385,7 @@ def portfolio_stats(
         "sharpe_lo": ci["lo"],
         "sharpe_hi": ci["hi"],
         "sharpe_net": sharpe_ci(net, periods_per_year=periods_per_year)["sharpe"],
-        "turnover_ann": turnover_series.mean() * periods_per_year,
+        "turnover_ann": traded.mean() * periods_per_year,
         "max_dd": max_drawdown(np.cumprod(1 + gross.fillna(0).to_numpy()))
         if len(gross)
         else np.nan,
@@ -403,16 +427,17 @@ def evaluate_weights(
     to = turnover(weights).reindex(gross.index).fillna(0.0)
     market = market_returns(ret) if market is None else market
 
-    # Start counting the day after the first non-zero position.
+    # Start counting returns the day after the first non-zero target weight, while keeping
+    # the un-sliced turnover series so entry and split-boundary shifts remain intact.
     active = weights.reindex(gross.index).fillna(0.0).ne(0).any(axis=1)
     if active.any():
         live = gross.index > active.idxmax()
-        gross, to = gross[live], to[live]
+        gross = gross[live]
 
     rows = {}
     for name, (start, end) in splits.items():
         g = gross.loc[start:end]
-        rows[name] = {"n_days": len(g), **portfolio_stats(g, to.loc[start:end], cost_bps, market)}
+        rows[name] = {"n_days": len(g), **portfolio_stats(g, to, cost_bps, market)}
 
     out = pd.DataFrame(rows).T
     out["n_days"] = out["n_days"].astype(int)
@@ -457,11 +482,18 @@ def evaluate_signal(
     ic = information_coefficient(score, forward_returns(ret, horizon))
     port = evaluate_weights(long_short_weights(score, q, rebalance), ret, splits, cost_bps)
 
+    ret_dates = ret.index.sort_values()
     ic_rows = {}
     for name, (start, end) in splits.items():
-        part = ic.loc[start:end]
+        mask = pd.Series(True, index=ret_dates)
+        if start is not None:
+            mask &= ret_dates >= pd.Timestamp(start)
+        if end is not None:
+            mask &= ret_dates <= pd.Timestamp(end)
+        split_ix = ret_dates[mask.to_numpy()]
         if purge and end is not None:
-            part = part.iloc[: max(len(part) - horizon, 0)]
+            split_ix = split_ix[: max(len(split_ix) - horizon, 0)]
+        part = ic.reindex(split_ix).dropna()
         ic_rows[name] = ic_summary(part, horizon)
 
     ic_df = pd.DataFrame(ic_rows).T.drop(columns=["n_days", "n_eff", "ic_se"])
