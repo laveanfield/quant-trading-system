@@ -39,9 +39,9 @@ from src.analysis.stats import max_drawdown
 from src.config.config import TRADING_DAYS_PER_YEAR, TRAIN_END, VAL_END
 from src.factors.factors import forward_returns, ic_summary, information_coefficient
 
-# ═══════════════════════════════════════════════════════════════
+# ///////////////////////////////////////////
 # Weights from a score
-# ═══════════════════════════════════════════════════════════════
+# ///////////////////////////////////////////
 
 
 def _hold_between_rebalances(weights: pd.DataFrame, rebalance: int) -> pd.DataFrame:
@@ -121,9 +121,9 @@ def quantile_weights(
     return out
 
 
-# ═══════════════════════════════════════════════════════════════
+# ///////////////////////////////////////////
 # Weights to returns
-# ═══════════════════════════════════════════════════════════════
+# ///////////////////////////////////////////
 
 
 def portfolio_returns(weights: pd.DataFrame, ret: pd.DataFrame) -> pd.Series:
@@ -214,9 +214,9 @@ def net_returns(
     return (gross - cost.reindex(gross.index).fillna(0.0)).rename("net")
 
 
-# ═══════════════════════════════════════════════════════════════
+# ///////////////////////////////////////////
 # Sharpe with uncertainty, and CAPM alpha
-# ═══════════════════════════════════════════════════════════════
+# ///////////////////////////////////////////
 
 
 def sharpe_ci(
@@ -322,9 +322,9 @@ def capm_alpha(
     }
 
 
-# ═══════════════════════════════════════════════════════════════
+# ///////////////////////////////////////////
 # One-row summaries
-# ═══════════════════════════════════════════════════════════════
+# ///////////////////////////////////////////
 
 
 def default_splits(include_test: bool = False, start: str | None = None) -> dict[str, tuple]:
