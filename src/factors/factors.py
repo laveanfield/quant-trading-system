@@ -66,7 +66,12 @@ def momentum(
     Returns:
         pd.DataFrame: Factor scores, same shape as ``prices``. NaN for the
             first ``lookback`` rows of each ticker.
+
+    Raises:
+        ValueError: If ``skip`` is negative or greater than or equal to ``lookback``.
     """
+    if skip < 0 or skip >= lookback:
+        raise ValueError(f"skip must be in [0, lookback - 1], got {skip} for lookback={lookback}.")
     log_p = np.log(prices)
     past = log_p.shift(skip)  # price skip days ago
     start = log_p.shift(lookback)  # price lookback days ago
@@ -296,7 +301,8 @@ def value_proxy(
     """
     log_p = np.log(prices)
     roll = log_p.rolling(window, min_periods=window)
-    z = (log_p - roll.mean()) / roll.std()
+    std = roll.std()
+    z = (log_p - roll.mean()) / std.where(std > 0)
     return -z
 
 
@@ -323,7 +329,8 @@ def volume_trend(
     """
     v_short = volume.rolling(short_window, min_periods=short_window).mean()
     v_long = volume.rolling(long_window, min_periods=long_window).mean()
-    return np.log(v_short / v_long)
+    ratio = v_short.where(v_short > 0) / v_long.where(v_long > 0)
+    return np.log(ratio)
 
 
 def idiosyncratic_momentum(
@@ -359,12 +366,14 @@ def idiosyncratic_momentum(
 
     Raises:
         ValueError: If ``min_periods`` is less than 2 or greater than
-            ``lookback``.
+            ``lookback``, or if ``skip`` is negative or ``>= lookback``.
     """
     if min_periods < 2 or min_periods > lookback:
         raise ValueError(
             f"min_periods must be between 2 and lookback ({lookback}), got {min_periods}."
         )
+    if skip < 0 or skip >= lookback:
+        raise ValueError(f"skip must be in [0, lookback - 1], got {skip} for lookback={lookback}.")
 
     if market_returns is None:
         market_returns = returns.mean(axis=1)
@@ -378,13 +387,15 @@ def idiosyncratic_momentum(
     mkt_cov = returns.rolling(lookback, min_periods=min_periods).cov(mkt)
 
     # Beta DataFrame: same shape as returns
-    betas = mkt_cov.div(mkt_var, axis=0)
+    betas = mkt_cov.div(mkt_var.where(mkt_var > 0), axis=0)
 
     # Idiosyncratic return = actual return − beta × market return
     residuals = returns.sub(betas.mul(mkt, axis=0))
 
     # Cumulative idiosyncratic return over [t-lookback, t-skip]
     cum = residuals.rolling(lookback, min_periods=lookback).sum()
+    if skip == 0:
+        return cum
     skip_cum = residuals.rolling(skip, min_periods=skip).sum()
     return cum - skip_cum
 
@@ -405,7 +416,8 @@ def cross_sectional_zscore(factor: pd.DataFrame) -> pd.DataFrame:
             distort it). NaN positions are preserved.
     """
     ranked = factor.rank(axis=1, pct=True, na_option="keep")
-    return (ranked - 0.5).div(ranked.std(axis=1), axis=0)
+    std = ranked.std(axis=1)
+    return (ranked - 0.5).div(std.where(std > 0), axis=0)
 
 
 def sector_neutralize(

@@ -71,8 +71,8 @@ def missing_report(panel: pd.DataFrame) -> pd.DataFrame:
         first, last = s.first_valid_index(), s.last_valid_index()
         inside = s.loc[first:last] if first is not None else s
 
-        interior_missing = int(inside.isna().sum()) - (1 if first is not None else 0)
-        interior_missing = max(interior_missing, 0)
+        # first_valid_index() already skips the leading return-shift NaN.
+        interior_missing = int(inside.isna().sum()) if first is not None else 0
 
         rows.append(
             {
@@ -343,7 +343,7 @@ def correlation_linkage(
             distance matrix (labelled by ticker).
     """
     corr = returns_df.corr()
-    dist = np.sqrt(2 * (1 - corr.to_numpy()))
+    dist = np.sqrt(2 * np.clip(1 - corr.to_numpy(), 0.0, None))
     np.fill_diagonal(dist, 0.0)
     dist = (dist + dist.T) / 2  # avoiding floating-point error
 
@@ -546,6 +546,7 @@ def make_forward_labels(
         labels = pd.DataFrame(np.nan, index=forward.index, columns=forward.columns)
         labels = labels.mask(ranks.le(k, axis=0), 0.0)
         labels = labels.mask(ranks.gt(n_valid - k, axis=0), 1.0)
+        labels = labels.where(n_valid >= 2, axis=0)
     else:
         raise ValueError("mode must be 'sign' or 'cross_sectional'")
 

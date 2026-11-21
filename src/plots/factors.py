@@ -251,7 +251,9 @@ def plot_quantile_returns(
     """
     names = list(qr_mean.index)
     n_q = qr_mean.shape[1]
-    lim = 1.25 * float(np.nanmax(np.abs(qr_mean.to_numpy(dtype=float)))) * 100
+    vals = qr_mean.to_numpy(dtype=float)
+    lim = 1.25 * float(np.nanmax(np.abs(vals))) * 100 if np.isfinite(vals).any() else 1.0
+    lim = lim if lim > 0 else 1.0
     fig, axes = grid_axes(len(names), ncols, panel_w=3.2, panel_h=2.3, sharey=True)
 
     for k, (ax, name) in enumerate(zip(axes, names)):

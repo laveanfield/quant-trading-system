@@ -192,6 +192,20 @@ class TestRiskFactors:
         assert im.iloc[:first].isna().all().all()
         assert im.iloc[first:].notna().all().all()
 
+    def test_idiosyncratic_momentum_skip_zero_and_validation(self, panel):
+        prices, returns, _ = panel
+        im0 = F.idiosyncratic_momentum(returns, lookback=100, skip=0)
+        first = 59 + 99
+        assert im0.iloc[first:].notna().all().all()
+        with pytest.raises(ValueError, match="skip"):
+            F.idiosyncratic_momentum(returns, lookback=100, skip=-1)
+        with pytest.raises(ValueError, match="skip"):
+            F.idiosyncratic_momentum(returns, lookback=100, skip=100)
+        with pytest.raises(ValueError, match="skip"):
+            F.momentum(prices, lookback=100, skip=-1)
+        with pytest.raises(ValueError, match="skip"):
+            F.momentum(prices, lookback=100, skip=100)
+
 
 # ═══════════════════════════════════════════════════════════════
 # 3. Volume factors
@@ -252,6 +266,12 @@ class TestCrossSectionalTransform:
         pd.testing.assert_frame_equal(
             F.cross_sectional_zscore(raw), F.cross_sectional_zscore(raw.replace(1000.0, 4.0))
         )
+
+    def test_zscore_constant_row_returns_nan(self):
+        df = pd.DataFrame([[5.0, 5.0, 5.0], [1.0, 2.0, 3.0]], columns=list("ABC"))
+        z = F.cross_sectional_zscore(df)
+        assert z.iloc[0].isna().all()
+        assert z.iloc[1].notna().all()
 
     @pytest.fixture
     def sector_panel(self):
