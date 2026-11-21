@@ -46,8 +46,12 @@ from typing import Callable
 import numpy as np
 import pandas as pd
 from scipy.optimize import minimize
-from sklearn.covariance import LedoitWolf
 from statsmodels.regression.linear_model import OLS
+
+try:
+    from sklearn.covariance._shrunk_covariance import LedoitWolf
+except ImportError:  # pragma: no cover
+    from sklearn.covariance import LedoitWolf
 
 from src.config.config import PROCESSED_DIR, TRADING_DAYS_PER_YEAR, TRAIN_END, VAL_END
 from src.evaluation import signal_eval as se
@@ -98,17 +102,27 @@ def ewma_cov(ret: pd.DataFrame, halflife: float = 63) -> pd.DataFrame:
     """Exponentially weighted covariance (recent days count more).
 
     Args:
-        ret (pd.DataFrame): Returns window without NaNs.
-        halflife (float, optional): Half-life in days. Defaults to 63.
+        ret (pd.DataFrame): Returns window without NaNs (at least 2 rows).
+        halflife (float, optional): Half-life in days (must be positive). Defaults to 63.
 
     Returns:
         pd.DataFrame: EWMA covariance.
+
+    Raises:
+        ValueError: If ``halflife <= 0``, fewer than 2 rows, or degenerate weights.
     """
+    if halflife <= 0:
+        raise ValueError(f"halflife must be positive, got {halflife}")
     x = ret.to_numpy()
+    if len(x) < 2:
+        raise ValueError(f"need at least 2 rows for EWMA covariance, got {len(x)}")
     w = 0.5 ** (np.arange(len(x))[::-1] / halflife)
     w /= w.sum()
+    denom = float(1.0 - (w**2).sum())
+    if not denom > 0:
+        raise ValueError("EWMA effective sample size denominator is non-positive")
     centered = x - w @ x
-    cov = (centered * w[:, None]).T @ centered / (1 - (w**2).sum())
+    cov = (centered * w[:, None]).T @ centered / denom
 
     return pd.DataFrame(cov, index=ret.columns, columns=ret.columns)
 
@@ -190,10 +204,19 @@ def signal_alpha(
         horizon (int, optional): Horizon the IC was measured on. Defaults to 21.
 
     Returns:
-        pd.Series: Daily alpha; NaN where the score or the volatility is missing (the optimizers
-            read that as "no view" and use 0).
+        pd.Series: Daily alpha; NaN where the score is constant/missing or volatility is missing
+            (the optimizers read that as "no view" and use 0).
+
+    Raises:
+        ValueError: If ``horizon < 1``.
     """
-    z = (score - score.mean()) / score.std()
+    if horizon < 1:
+        raise ValueError(f"horizon must be >= 1, got {horizon}")
+    sd = float(score.std())
+    scale = max(1.0, float(score.abs().max())) if score.notna().any() else 1.0
+    if not np.isfinite(sd) or sd <= 1e-12 * scale:
+        return pd.Series(np.nan, index=score.index)
+    z = (score - score.mean()) / sd
 
     return ic * vol.reindex(score.index) * z / np.sqrt(horizon)
 
@@ -208,8 +231,9 @@ def signal_alpha_panel(
     """Computes ``signal_alpha`` for every date using trailing ``vol_window`` volatility.
 
     The volatility at row ``t`` uses returns up to the close of ``t``, so the alpha is as
-    available as the score is. NaN stays NaN: a date without a score is a date without a view,
-    which ``rolling_weights`` treats differently from a view of zero.
+    available as the score is. NaN stays NaN: a date without a score (or with a constant
+    cross-section) is a date without a view, which ``rolling_weights`` treats differently from a
+    view of zero.
 
     Args:
         score (pd.DataFrame): Signal panel (e.g. a file from ``data/processed/signals``).
@@ -221,9 +245,19 @@ def signal_alpha_panel(
 
     Returns:
         pd.DataFrame: Daily alpha aligned to ``score``; NaN where unavailable.
+
+    Raises:
+        ValueError: If ``horizon < 1`` or ``vol_window < 2``.
     """
+    if horizon < 1:
+        raise ValueError(f"horizon must be >= 1, got {horizon}")
+    if vol_window < 2:
+        raise ValueError(f"vol_window must be >= 2, got {vol_window}")
     vol = ret.rolling(vol_window, min_periods=vol_window).std().reindex_like(score)
-    z = score.sub(score.mean(axis=1), axis=0).div(score.std(axis=1), axis=0)
+    sd = score.std(axis=1)
+    scale = score.abs().max(axis=1).clip(lower=1.0)
+    sd = sd.where(sd > 1e-12 * scale)
+    z = score.sub(score.mean(axis=1), axis=0).div(sd, axis=0)
 
     return ic * vol * z / np.sqrt(horizon)
 
@@ -236,27 +270,34 @@ def estimate_ic(
 ) -> float:
     """Mean daily rank IC of a score up to ``end``: the ``ic`` that ``signal_alpha_panel`` needs.
 
-    Only dates up to ``end`` count, and the last ``horizon`` of them are dropped (their forward
-    window reaches past ``end``): the same purge as ``factors.split_dates``. It is ONE number
-    fitted on train and then held fixed, so the train part of an evaluation is in-sample for that
-    scalar. When ``alpha`` is the only source of expected returns it only sizes ``mean_variance``
-    against its risk term: ``max_sharpe`` and ``long_short_neutral`` return the same weights
-    whatever its value, as long as it is positive.
+    When ``end`` is given, only dates up to ``end`` count and the last ``horizon`` of them are
+    dropped (their forward window reaches past ``end``): the same purge as ``factors.split_dates``.
+    It is ONE number fitted on train and then held fixed, so the train part of an evaluation is
+    in-sample for that scalar. When ``alpha`` is the only source of expected returns it only sizes
+    ``mean_variance`` against its risk term: ``max_sharpe`` and ``long_short_neutral`` return the
+    same weights whatever its value, as long as it is positive.
 
     Args:
         score (pd.DataFrame): Signal panel.
         ret (pd.DataFrame): Log-return panel.
         horizon (int, optional): Forward horizon of the IC, in days. Defaults to 21.
-        end (str | None, optional): Last date allowed. Defaults to ``TRAIN_END``.
+        end (str | None, optional): Last date allowed, or None for all available IC dates.
+            Defaults to ``TRAIN_END``.
 
     Returns:
         float: Mean IC.
 
     Raises:
-        ValueError: No IC date up to ``end``.
+        ValueError: If ``horizon < 1`` or no IC date is available up to ``end``.
     """
+    if horizon < 1:
+        raise ValueError(f"horizon must be >= 1, got {horizon}")
     ic = information_coefficient(score, forward_returns(ret, horizon))
-    dates = split_dates(ret.index, end, end, horizon)["train"]
+    dates = (
+        ret.index.sort_values()
+        if end is None
+        else split_dates(ret.index, end, end, horizon)["train"]
+    )
     mean = ic.reindex(dates).mean()
     if not np.isfinite(mean):
         raise ValueError(f"no IC dates up to {end}: the score has no history that early")
@@ -440,6 +481,21 @@ def mean_variance(
     return _as_series(w, cov.index)
 
 
+def _max_capped_weights(m: np.ndarray, w_max: float | None) -> np.ndarray:
+    """Long-only capped portfolio that maximizes ``m @ w`` s.t. ``sum w = 1``."""
+    n = len(m)
+    _bounds(n, w_max, True)
+    cap = 1.0 if w_max is None else w_max
+    w = np.zeros(n)
+    left = 1.0
+    for i in np.argsort(m)[::-1]:
+        w[i] = min(cap, left)
+        left -= w[i]
+        if left <= 1e-12:
+            break
+    return w
+
+
 def max_sharpe(
     mu: pd.Series,
     cov: pd.DataFrame,
@@ -450,8 +506,8 @@ def max_sharpe(
 ) -> pd.Series:
     """Tangency portfolio: ``max (mu'w - rf) / sqrt(w' S w)`` s.t. ``sum w = 1`` and bounds.
 
-    Falls back to minimum variance when no asset is expected to beat ``rf`` (the ratio is then
-    maximized by the least negative, i.e. least risky, portfolio anyway).
+    Falls back to minimum variance when no feasible portfolio beats ``rf`` (maximizing a negative
+    ratio would otherwise inflate volatility instead of minimizing risk).
 
     Args:
         mu (pd.Series): Daily expected returns (tickers it misses count as 0).
@@ -468,17 +524,23 @@ def max_sharpe(
     m = (_aligned(mu, cov.index) - rf) / np.sqrt(
         scale
     )  # Sharpe rescaled by a constant: same argmax
-    if long_only and (m <= 0).all():
-        return min_variance(cov, w_max=w_max, long_only=long_only)
+    w_mv = min_variance(cov, w_max=w_max, long_only=long_only).to_numpy()
+    if long_only:
+        w_top = _max_capped_weights(m, w_max)
+        if float(m @ w_top) <= 0.0:
+            return _as_series(w_mv, cov.index)
+        x0 = w_top if float(m @ w_mv) <= 0.0 else w_mv
+    else:
+        x0 = w_mv
 
     def neg_sharpe(w):
-        return -(m @ w) / np.sqrt(w @ Z @ w)
+        v = max(float(w @ Z @ w), 1e-18)
+        return -(m @ w) / np.sqrt(v)
 
     def grad(w):
-        v = w @ Z @ w
+        v = max(float(w @ Z @ w), 1e-18)
         return -m / np.sqrt(v) + (m @ w) * (Z @ w) / v**1.5
 
-    x0 = min_variance(cov, w_max=w_max, long_only=long_only).to_numpy()
     w = _solve_budget(neg_sharpe, grad, _bounds(n, w_max, long_only), "max_sharpe", x0=x0)
 
     return _as_series(w, cov.index)
@@ -585,8 +647,13 @@ def long_short_neutral(
         pd.Series: Weights (sum 0). All zero when ``mu`` is all zero.
 
     Raises:
+        ValueError: If ``target_vol <= 0``, ``w_max <= 0``, or ``gross <= 0``.
         SolverError: The solver did not converge, or its answer breaks a constraint.
     """
+    if target_vol <= 0 or w_max <= 0 or gross <= 0:
+        raise ValueError(
+            f"target_vol, w_max and gross must be positive, got {target_vol}, {w_max}, {gross}"
+        )
     Z, scale = _scaled_cov(cov)
     n = len(Z)
     m = _aligned(mu, cov.index)
@@ -601,14 +668,23 @@ def long_short_neutral(
 
     constraints = [
         {"type": "eq", "fun": lambda x: split(x).sum(), "jac": lambda x: np.ones(n) @ J},
-        {"type": "eq", "fun": lambda x: bvec @ split(x), "jac": lambda x: bvec @ J},
-        {
-            "type": "ineq",
-            "fun": lambda x: risk - split(x) @ Z @ split(x),
-            "jac": lambda x: -2 * (Z @ split(x)) @ J,
-        },
-        {"type": "ineq", "fun": lambda x: gross - x.sum(), "jac": lambda x: -np.ones(2 * n)},
     ]
+    # When every ticker shares the same beta, beta'w = c * sum(w) is already implied by sum(w) = 0;
+    # passing both equalities makes the SLSQP Jacobian rank-deficient and stalls convergence.
+    if np.ptp(bvec) > 1e-12 * max(1.0, float(np.abs(bvec).max())):
+        constraints.append(
+            {"type": "eq", "fun": lambda x: bvec @ split(x), "jac": lambda x: bvec @ J}
+        )
+    constraints.extend(
+        [
+            {
+                "type": "ineq",
+                "fun": lambda x: risk - split(x) @ Z @ split(x),
+                "jac": lambda x: -2 * (Z @ split(x)) @ J,
+            },
+            {"type": "ineq", "fun": lambda x: gross - x.sum(), "jac": lambda x: -np.ones(2 * n)},
+        ]
+    )
     message = ""
     for ftol in SLSQP_FTOLS:
         res = minimize(
@@ -721,17 +797,9 @@ def efficient_frontier(
     S = cov.to_numpy(dtype=float)
     Z, _ = _scaled_cov(cov)
     n = len(S)
-    cap = 1.0 if w_max is None else w_max
     bounds = _bounds(n, w_max, True)
     w_mv = min_variance(cov, w_max=w_max).to_numpy()
-
-    # highest achievable return under the caps: fill the best assets up to the cap
-    w_top, left = np.zeros(n), 1.0
-    for i in np.argsort(m)[::-1]:
-        w_top[i] = min(cap, left)
-        left -= w_top[i]
-        if left <= 1e-12:
-            break
+    w_top = _max_capped_weights(m, w_max)
 
     m_scale = np.abs(m).max()
     if m_scale == 0 or (m @ w_top - m @ w_mv) <= 1e-9 * m_scale:
@@ -756,8 +824,9 @@ def efficient_frontier(
 
     rows = []
     for w in path:
-        r, v = m @ w * TRADING_DAYS_PER_YEAR, np.sqrt(w @ S @ w * TRADING_DAYS_PER_YEAR)
-        rows.append({"ret_ann": r, "vol_ann": v, "sharpe": r / v})
+        r = float(m @ w * TRADING_DAYS_PER_YEAR)
+        v = float(np.sqrt(max(float(w @ S @ w), 0.0) * TRADING_DAYS_PER_YEAR))
+        rows.append({"ret_ann": r, "vol_ann": v, "sharpe": r / v if v > 0 else np.nan})
 
     return pd.DataFrame(rows)
 
@@ -1030,7 +1099,7 @@ def paired_edge(
         dict: ``scale`` (leverage applied to ``a``), ``edge_ann``, ``t_nw``, ``corr`` (of the
             unscaled returns) and ``n_days``; NaN with fewer than 30 common days.
     """
-    both = pd.concat([net_a, net_b], axis=1, join="inner").dropna()
+    both = pd.concat([net_a, net_b], axis=1, join="inner").dropna().sort_index()
     both.columns = ["a", "b"]
     scale = 1.0
     if match_on is not None:
@@ -1049,12 +1118,18 @@ def paired_edge(
         }
 
     diff = scale * both["a"] - both["b"]
-    fit = OLS(diff.to_numpy(), np.ones(len(diff))).fit(cov_type="HAC", cov_kwds={"maxlags": lags})
+    if diff.std(ddof=1) == 0:
+        t_nw = float("nan")
+    else:
+        fit = OLS(diff.to_numpy(), np.ones(len(diff))).fit(
+            cov_type="HAC", cov_kwds={"maxlags": lags}
+        )
+        t_nw = float(fit.tvalues[0])
 
     return {
         "scale": float(scale),
         "edge_ann": float(diff.mean() * TRADING_DAYS_PER_YEAR),
-        "t_nw": float(fit.tvalues[0]),
+        "t_nw": t_nw,
         "corr": float(both["a"].corr(both["b"])),
         "n_days": len(both),
     }
