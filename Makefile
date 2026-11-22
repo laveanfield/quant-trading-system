@@ -1,6 +1,6 @@
 # Uses .RECIPEPREFIX so recipes do not need literal tab characters.
 .RECIPEPREFIX = >
-.PHONY: help install install-dev lint format docstyle test test-fast coverage check ingest clean
+.PHONY: help install install-dev lint format docstyle test test-fast coverage check ingest signals clean
 
 PYTHON ?= python
 PYTEST ?= $(PYTHON) -m pytest
@@ -19,6 +19,7 @@ help:
 > @echo "  make coverage     - Run pytest with branch coverage report"
 > @echo "  make check        - Run lint, docstyle, and test"
 > @echo "  make ingest       - Run data ingestion script"
+> @echo "  make signals      - Export ML and pairs signals to data/processed/signals/"
 > @echo "  make clean        - Remove caches and build artifacts"
 
 install:
@@ -52,6 +53,9 @@ check: lint docstyle test
 
 ingest:
 > $(PYTHON) scripts/data_ingestion.py
+
+signals:
+> $(PYTHON) scripts/export_signals.py
 
 clean:
 > rm -rf .pytest_cache .ruff_cache .coverage htmlcov build dist *.egg-info
