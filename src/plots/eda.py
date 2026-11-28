@@ -207,6 +207,103 @@ def plot_acf_comparison(returns: pd.Series, colors: dict, lags: int = 30) -> plt
     return fig
 
 
+def plot_universe_acf_comparison(
+    returns_df: pd.DataFrame, colors: dict, lags: int = 30
+) -> plt.Figure:
+    """Plots universe-wide raw vs. squared-return autocorrelation across all tickers.
+
+    Compares the cross-sectional distribution of lag-1 autocorrelation magnitude and the
+    universe-mean ACF curve over multiple lags to separate negligible linear return
+    predictability from persistent volatility clustering.
+
+    Args:
+        returns_df (pd.DataFrame): Wide DataFrame of daily returns (dates x tickers).
+        colors (dict): Dictionary of theme colors (requires "primary", "negative", and "gray").
+        lags (int, optional): Number of lags to include in the mean ACF curve. Defaults to 30.
+
+    Returns:
+        plt.Figure: The matplotlib Figure object containing the two-panel comparison plot.
+    """
+    n_tickers = returns_df.shape[1]
+    wn_bound = 1.96 / np.sqrt(len(returns_df))
+    acf1_ret = returns_df.apply(lambda s: s.autocorr(lag=1)).abs()
+    acf1_ret2 = returns_df.apply(lambda s: (s**2).autocorr(lag=1))
+
+    lag_grid = np.arange(1, lags + 1)
+    mean_acf_ret = np.array(
+        [returns_df.apply(lambda s: s.autocorr(lag=int(k))).mean() for k in lag_grid]
+    )
+    mean_acf_ret2 = np.array(
+        [returns_df.apply(lambda s: (s**2).autocorr(lag=int(k))).mean() for k in lag_grid]
+    )
+
+    fig, axes = plt.subplots(1, 2, figsize=(13, 4.5))
+
+    bins = np.linspace(0, max(float(acf1_ret2.max()), 0.55), 28)
+    axes[0].hist(
+        acf1_ret,
+        bins=bins,
+        alpha=0.65,
+        color=colors["primary"],
+        label=f"|ACF1(r)|  median = {acf1_ret.median():.3f}",
+    )
+    axes[0].hist(
+        acf1_ret2,
+        bins=bins,
+        alpha=0.65,
+        color=colors["negative"],
+        label=f"ACF1(r^2) median = {acf1_ret2.median():.3f}",
+    )
+    axes[0].axvline(
+        wn_bound,
+        color=colors["gray"],
+        ls="--",
+        lw=1.2,
+        label=f"95% noise bound ({wn_bound:.3f})",
+    )
+    axes[0].set_title(f"Lag-1 effect size across all {n_tickers} tickers: raw return vs. r^2")
+    axes[0].set_xlabel("Autocorrelation magnitude")
+    axes[0].set_ylabel("Number of tickers")
+    axes[0].legend(frameon=False, fontsize=8.5)
+    axes[0].grid(alpha=0.25)
+
+    axes[1].axhspan(
+        -wn_bound,
+        wn_bound,
+        color=colors["gray"],
+        alpha=0.15,
+        label=f"95% white-noise band (+/-{wn_bound:.3f})",
+    )
+    axes[1].axhline(0.0, color="black", lw=0.7)
+    axes[1].plot(
+        lag_grid,
+        mean_acf_ret,
+        marker="o",
+        ms=3.5,
+        lw=1.4,
+        color=colors["primary"],
+        label="Universe mean ACF(r)",
+    )
+    axes[1].plot(
+        lag_grid,
+        mean_acf_ret2,
+        marker="s",
+        ms=3.5,
+        lw=1.4,
+        color=colors["negative"],
+        label="Universe mean ACF(r^2)",
+    )
+    axes[1].set_title(f"Mean ACF across all {n_tickers} tickers (lags 1-{lags})")
+    axes[1].set_xlabel("Lag (trading days)")
+    axes[1].set_ylabel("Mean autocorrelation")
+    axes[1].legend(frameon=False, fontsize=8.5)
+    axes[1].grid(alpha=0.25)
+
+    fig.tight_layout()
+
+    return fig
+
+
 def plot_time_split(
     train: pd.DataFrame, val: pd.DataFrame, test: pd.DataFrame, price_col: str, colors: dict
 ) -> plt.Figure:
