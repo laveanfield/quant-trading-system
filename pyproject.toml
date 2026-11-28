@@ -37,6 +37,7 @@ convention = "google"
 
 [tool.ruff.lint.per-file-ignores]
 "tests/*" = ["D"]
+"tests/**/*.py" = ["D"]
 
 [tool.pydoclint]
 style = "google"
@@ -44,3 +45,28 @@ arg-type-hints-in-docstring = true
 check-return-types = false
 skip-checking-short-docstrings = true
 exclude = '\.git|venv|notebooks|tests'
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+addopts = ["-ra", "--strict-markers"]
+markers = [
+    "unit: Fast, isolated unit tests covering individual modules and edge cases.",
+    "e2e: End-to-end workflow tests spanning multiple pipeline stages and CLI scripts.",
+]
+filterwarnings = [
+    "ignore::DeprecationWarning:statsmodels.*",
+]
+
+[tool.coverage.run]
+source = ["src"]
+branch = true
+omit = ["src/__init__.py"]
+
+[tool.coverage.report]
+show_missing = true
+precision = 1
+exclude_lines = [
+    "pragma: no cover",
+    "if __name__ == .__main__.:",
+    "raise NotImplementedError",
+]

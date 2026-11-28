@@ -7,7 +7,11 @@ __pycache__/
 *.pyc
 .ipynb_checkpoints/
 .pytest_cache/
+.ruff_cache/
+.coverage
+htmlcov/
 venv/
 .env
 *.egg-info/
 build/
+dist/

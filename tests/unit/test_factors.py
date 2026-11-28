@@ -197,6 +197,10 @@ class TestRiskFactors:
         im0 = F.idiosyncratic_momentum(returns, lookback=100, skip=0)
         first = 59 + 99
         assert im0.iloc[first:].notna().all().all()
+        with pytest.raises(ValueError, match="min_periods"):
+            F.idiosyncratic_momentum(returns, lookback=100, min_periods=1)
+        with pytest.raises(ValueError, match="min_periods"):
+            F.idiosyncratic_momentum(returns, lookback=100, min_periods=101)
         with pytest.raises(ValueError, match="skip"):
             F.idiosyncratic_momentum(returns, lookback=100, skip=-1)
         with pytest.raises(ValueError, match="skip"):

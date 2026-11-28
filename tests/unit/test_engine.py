@@ -296,3 +296,98 @@ class TestSimulationMechanicsAndSleeves:
 
         empty_yt = eng.yearly_table(res.net.iloc[:0], market=pd.Series(dtype=float))
         assert empty_yt.empty and empty_yt.index.name == "year" and "mkt_ret" in empty_yt.columns
+
+
+class TestExtendedEngineCoverage:
+    """Covers presets, nav_usd, max_gross, liquidity loading, sweep, and sleeve fraction panels."""
+
+    def test_presets_nav_usd_max_gross_and_liquidity_io(self, tmp_parquet_dir):
+        adv_all = eng.load_liquidity(raw_dir=tmp_parquet_dir, window=5)
+        adv_cut = eng.load_liquidity(
+            raw_dir=tmp_parquet_dir,
+            tickers=list(adv_all.columns[:3]),
+            window=5,
+            end=str(adv_all.index[40].date()),
+        )
+        assert adv_cut.shape[1] == 3 and len(adv_cut) == 41
+
+        ret = _toy_panel(30, 3)
+        w_big = pd.DataFrame(0.8, index=ret.index, columns=ret.columns)  # gross = 2.4
+        capped = eng.prepare_targets(w_big, ret, max_gross=1.2)
+        np.testing.assert_allclose(capped.abs().sum(axis=1), 1.2)
+
+        cfg_real = eng.BacktestConfig.realistic(capital=5e7, max_gross=1.5)
+        assert cfg_real.capital == 5e7 and cfg_real.max_gross == 1.5
+        with pytest.raises(ValueError, match="adv"):
+            eng.run_backtest(w_big, ret, cfg_real)
+
+        adv = eng.dollar_adv(
+            pd.DataFrame(100.0, index=ret.index, columns=ret.columns),
+            pd.DataFrame(1e7, index=ret.index, columns=ret.columns),
+            window=5,
+        )
+        res_cap = eng.run_backtest(w_big, ret, cfg_real, adv=adv)
+        assert res_cap.nav_usd is not None
+        assert res_cap.nav_usd.iloc[0] == pytest.approx(5e7 * res_cap.nav.iloc[0])
+
+        res_nocap = eng.run_backtest(w_big, ret, eng.BacktestConfig.research())
+        assert res_nocap.nav_usd is None
+
+        # tear_sheet with n_boot > 0 and short split (< 3 live days).
+        ts = eng.tear_sheet(
+            res_cap,
+            ret,
+            splits={
+                "tiny": (str(ret.index[0].date()), str(ret.index[1].date())),
+                "all": (str(ret.index[0].date()), str(ret.index[-1].date())),
+            },
+            n_boot=25,
+        )
+        assert ts.loc["tiny", "n_days"] < 3
+        assert "sharpe_boot_lo" in ts.columns
+
+        # yearly_table with market, stress_table filtering, and market_state_table guard.
+        yt = eng.yearly_table(res_cap.net[res_cap.live], market=pd.Series(0.001, index=ret.index))
+        assert "mkt_ret" in yt.columns
+        st = eng.stress_table(
+            res_cap.net[res_cap.live],
+            ret,
+            windows={
+                "missing": ("2010-01-01", "2010-06-01"),
+                "present": (str(ret.index[5].date()), str(ret.index[20].date())),
+            },
+        )
+        assert list(st.index) == ["present"]
+        with pytest.raises(ValueError, match="no history"):
+            eng.market_state_table(res_cap.net[res_cap.live], ret, fit_end="2019-01-01")
+
+    def test_sweep_thin_rebalances_and_sleeve_fraction_dataframe_guards(self):
+        ret = _toy_panel(20, 3)
+        w1 = pd.DataFrame(0.3, index=ret.index, columns=ret.columns)
+        w2 = pd.DataFrame(0.2, index=ret.index, columns=ret.columns)
+
+        with pytest.raises(ValueError, match="finite number"):
+            eng.BacktestConfig(fee_bps="5")  # type: ignore[arg-type]
+        with pytest.raises(ValueError, match="BacktestConfig field"):
+            eng.sweep(w1, ret, eng.BacktestConfig.research(), "nonexistent", [1, 2])
+        with pytest.raises(TypeError, match="one panel"):
+            eng.thin_rebalances({"s1": w1}, 2)  # type: ignore[arg-type]
+        with pytest.raises(ValueError, match="offset"):
+            eng.thin_rebalances(w1, k=2, offset=2)
+
+        # Valid time-varying fraction DataFrame with forward-fill + error guards.
+        frac_df = pd.DataFrame(
+            {"s1": [0.6, 0.4], "s2": [0.4, 0.6]}, index=[ret.index[0], ret.index[10]]
+        )
+        scaled = eng.scale_sleeves({"s1": w1, "s2": w2}, frac_df)
+        assert scaled["s1"].iloc[5, 0] == pytest.approx(0.3 * 0.6)
+        assert scaled["s1"].iloc[15, 0] == pytest.approx(0.3 * 0.4)
+
+        with pytest.raises(ValueError, match="no fraction"):
+            eng.scale_sleeves({"s1": w1, "s2": w2}, {"s1": 0.5})
+        late_frac = pd.DataFrame({"s1": [1.0]}, index=[ret.index[5]])
+        with pytest.raises(ValueError, match="missing from"):
+            eng.scale_sleeves({"s1": w1}, late_frac)
+        inf_frac = pd.DataFrame({"s1": [np.inf]}, index=[ret.index[0]])
+        with pytest.raises(ValueError, match="finite"):
+            eng.scale_sleeves({"s1": w1}, inf_frac)

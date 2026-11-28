@@ -1,6 +1,6 @@
 # Uses .RECIPEPREFIX so recipes do not need literal tab characters.
 .RECIPEPREFIX = >
-.PHONY: help install install-dev lint format docstyle test test-fast coverage check ingest signals clean
+.PHONY: help install install-dev lint format docstyle test test-unit test-e2e test-fast coverage check ingest signals clean
 
 PYTHON ?= python
 PYTEST ?= $(PYTHON) -m pytest
@@ -14,10 +14,12 @@ help:
 > @echo "  make lint         - Run ruff linter across the repo"
 > @echo "  make format       - Format code and auto-fix lint issues with ruff"
 > @echo "  make docstyle     - Validate Google-style docstrings with pydoclint"
-> @echo "  make test         - Run pytest suite"
+> @echo "  make test         - Run full pytest suite (unit + e2e)"
+> @echo "  make test-unit    - Run isolated unit tests only"
+> @echo "  make test-e2e     - Run end-to-end pipeline and CLI tests only"
 > @echo "  make test-fast    - Run pytest without coverage"
-> @echo "  make coverage     - Run pytest with branch coverage report"
-> @echo "  make check        - Run lint, docstyle, and test"
+> @echo "  make coverage     - Run pytest with branch coverage report (terminal + HTML)"
+> @echo "  make check        - Run lint, docstyle, and full test suite"
 > @echo "  make ingest       - Run data ingestion script"
 > @echo "  make signals      - Export ML and pairs signals to data/processed/signals/"
 > @echo "  make clean        - Remove caches and build artifacts"
@@ -42,6 +44,12 @@ docstyle:
 
 test:
 > $(PYTEST) tests/ -v
+
+test-unit:
+> $(PYTEST) tests/unit -m unit -v
+
+test-e2e:
+> $(PYTEST) tests/e2e -m e2e -v
 
 test-fast:
 > $(PYTEST) tests/ --no-cov
