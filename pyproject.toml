@@ -48,6 +48,7 @@ exclude = '\.git|venv|notebooks|tests'
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]
+pythonpath = ["."]
 addopts = ["-ra", "--strict-markers"]
 markers = [
     "unit: Fast, isolated unit tests covering individual modules and edge cases.",
